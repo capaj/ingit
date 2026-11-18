@@ -39,6 +39,7 @@ export function AgentSessions() {
   // menu renders position:fixed and needs the pill's rect to attach to.
   const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(null)
   const repoPath = useAppStore((s) => s.repoPath)
+  const worktrees = useAppStore((s) => s.worktrees)
   const openRepoByPath = useAppStore((s) => s.openRepoByPath)
   const rootRef = useRef<HTMLDivElement>(null)
 
@@ -66,11 +67,10 @@ export function AgentSessions() {
 
   const deduped = dedupeAgentSessions(sessions)
 
-  // Sessions working in the currently open repo (including its subdirectories).
-  const inThisRepo = repoPath
-    ? deduped.filter((s) => s.gitRoot === repoPath || s.cwd === repoPath)
-    : []
-  const elsewhere = deduped.filter((s) => !inThisRepo.includes(s))
+  const repoPaths = new Set(repoPath ? [repoPath, ...worktrees.map((worktree) => worktree.path)] : [])
+  const belongsToRepo = (s: AgentSession) => repoPaths.has(s.cwd) || (s.gitRoot !== null && repoPaths.has(s.gitRoot))
+  const inThisRepo = deduped.filter(belongsToRepo)
+  const elsewhere = deduped.filter((s) => !belongsToRepo(s))
   // With no repo open there's nothing to scope to — show everything.
   const visible = repoPath === null || showAll ? [...inThisRepo, ...elsewhere] : inThisRepo
   const hiddenCount = repoPath !== null && !showAll ? elsewhere.length : 0

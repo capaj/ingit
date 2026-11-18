@@ -12,13 +12,13 @@ export interface DedupedAgentSession extends AgentSession {
 /**
  * IDE sessions of one agent in the same workspace all resolve to the same
  * window (focused via the workspace folder), so collapse them into one row
- * with a count.
+ * with a count. Claude Desktop conversations keep their own rows and titles.
  */
 export function dedupeAgentSessions(sessions: AgentSession[]): DedupedAgentSession[] {
   const deduped: DedupedAgentSession[] = []
   const ideGroups = new Map<string, DedupedAgentSession>()
   for (const s of sessions) {
-    if (s.kind !== 'ide') {
+    if (s.kind !== 'ide' || s.ide === 'Claude Desktop') {
       deduped.push({ ...s, count: 1 })
       continue
     }

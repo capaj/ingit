@@ -210,32 +210,41 @@ export function classifyAgentProcess(
   info: ProcInfo,
   agent: AgentName,
   platform: NodeJS.Platform = process.platform,
+  claudeRegistry?: ClaudeRegistryEntry | null,
 ): Omit<AgentSession, 'focusable' | 'gitRoot' | 'busy' | 'title'> | null {
-  if (info.state.startsWith('Z') || !info.cwd) return null
+  const fromClaudeDesktop = agent === 'claude' && claudeRegistry?.entrypoint === 'claude-desktop'
+  const registryCwd = typeof claudeRegistry?.cwd === 'string' ? claudeRegistry.cwd : ''
+  const cwd = fromClaudeDesktop ? registryCwd || info.cwd : info.cwd || registryCwd
+  if (info.state.startsWith('Z') || !cwd) return null
+
+  // Claude Desktop hosts its sessions over pipes and registers their workspace.
+  if (fromClaudeDesktop) {
+    return { pid: info.pid, agent, kind: 'ide', cwd, tty: null, ide: 'Claude Desktop' }
+  }
 
   const desktopApp = codexDesktopAppPath(info, platform)
   if (desktopApp) {
     return {
-      pid: info.pid, agent, kind: 'ide', cwd: info.cwd, tty: null,
+      pid: info.pid, agent, kind: 'ide', cwd, tty: null,
       ide: basename(desktopApp, '.app'),
     }
   }
 
   const ideMarker = IDE_MARKERS.find((m) => m.pattern.test(info.command) || m.pattern.test(info.exe))
   if (ideMarker) {
-    return { pid: info.pid, agent, kind: 'ide', cwd: info.cwd, tty: null, ide: ideMarker.ide }
+    return { pid: info.pid, agent, kind: 'ide', cwd, tty: null, ide: ideMarker.ide }
   }
 
   const tty = info.tty ?? ptsFromTtyNr(info.ttyNr)
-  if (tty) return { pid: info.pid, agent, kind: 'terminal', cwd: info.cwd, tty, ide: null }
+  if (tty) return { pid: info.pid, agent, kind: 'terminal', cwd, tty, ide: null }
 
   // Windows pseudoconsole attachments do not expose a stable tty path. A
   // detected CLI agent with a cwd is nevertheless a terminal session.
   if (platform === 'win32') {
-    return { pid: info.pid, agent, kind: 'terminal', cwd: info.cwd, tty: null, ide: null }
+    return { pid: info.pid, agent, kind: 'terminal', cwd, tty: null, ide: null }
   }
 
-  return { pid: info.pid, agent, kind: 'background', cwd: info.cwd, tty: null, ide: null }
+  return { pid: info.pid, agent, kind: 'background', cwd, tty: null, ide: null }
 }
 
 // ---------------------------------------------------------------------------
@@ -431,6 +440,7 @@ interface ClaudeRegistryEntry {
   name?: string
   nameSource?: string
   cwd?: string
+  entrypoint?: string
 }
 
 /** Claude Code registers each live session at ~/.claude/sessions/<pid>.json. */
@@ -501,9 +511,9 @@ async function resolveCodexRollout(pid: number): Promise<string | null> {
 
 async function claudeSessionInfo(
   session: { pid: number; cwd: string },
+  registry: ClaudeRegistryEntry | null,
   claimedTranscripts: Set<string>,
 ): Promise<{ title: string | null; busy: boolean | null }> {
-  const registry = await readClaudeRegistry(session.pid)
   const busy = registry?.status === 'busy' ? true : registry?.status === 'idle' ? false : null
 
   // A deliberately assigned session name beats anything derived.
@@ -595,10 +605,7 @@ async function scanAgentProcs(): Promise<{
     if (!agent) continue
 
     // Reading another process's PEB can be denied across integrity levels.
-    // Agent-owned metadata and explicit cwd arguments provide safe fallbacks.
-    if (!info.cwd && agent === 'claude') {
-      info.cwd = (await readClaudeRegistry(info.pid))?.cwd ?? ''
-    }
+    // An explicit cwd argument provides a fallback when it is unavailable.
     if (!info.cwd && agent === 'codex') {
       const cwdFlag = info.argv.findIndex((arg) => arg === '-C' || arg === '--cd' || arg === '--cwd')
       const cwdAssignment = info.argv.find((arg) => arg.startsWith('--cd=') || arg.startsWith('--cwd='))
@@ -1125,6 +1132,12 @@ function ideCliFor(ide: string): string | null {
 // Public API
 // ---------------------------------------------------------------------------
 
+interface AgentSessionCandidate {
+  session: Omit<AgentSession, 'focusable' | 'gitRoot' | 'busy' | 'title'>
+  rollout?: string
+  claudeRegistry?: ClaudeRegistryEntry | null
+}
+
 export async function listAgentSessions(): Promise<{
   sessions: AgentSession[]
   capabilities: FocusCapabilities
@@ -1135,9 +1148,9 @@ export async function listAgentSessions(): Promise<{
   const isGnome = (process.env.XDG_CURRENT_DESKTOP ?? '').toLowerCase().includes('gnome')
   const activateByTitle = assessWindowCalls(
     caps.hasActivateByTitle, caps.activateByTitleInfo, isGnome)
-  const canFocusTerminals = caps.hasActivateByTitle
-    || caps.hasWindowCalls
+  const canFocusWindowsByPid = caps.hasWindowCalls
     || (caps.hasWmctrl && caps.displayServer !== 'wayland')
+  const canFocusTerminals = caps.hasActivateByTitle || canFocusWindowsByPid
   const canInstallWindowCalls = activateByTitle.canInstall
 
   const cpuByPid = new Map(
@@ -1145,10 +1158,7 @@ export async function listAgentSessions(): Promise<{
 
   // Codex desktop and IDE app-servers hold an open rollout per conversation,
   // whose metadata names the workspace.
-  const appServerItems: Array<{
-    session: Omit<AgentSession, 'focusable' | 'gitRoot' | 'busy' | 'title'>
-    rollout: string
-  }> = []
+  const appServerItems: AgentSessionCandidate[] = []
   const desktopPids = new Set<number>()
   for (const info of codexAppServers) {
     const desktopApp = codexDesktopAppPath(info)
@@ -1173,26 +1183,27 @@ export async function listAgentSessions(): Promise<{
     }
   }
 
-  const base = (await Promise.all(procs
-    .map(({ info, agent }) => classifyAgentProcess(info, agent))
-    // Headless/background sessions have no window to focus — not worth listing.
-    .filter((s): s is Omit<AgentSession, 'focusable' | 'gitRoot' | 'busy' | 'title'> =>
-      s !== null && s.kind !== 'background')
-    .map(async (s) => ({ session: s, rollout: undefined as string | undefined }))))
-    .concat(appServerItems)
+  const scannedSessions = await Promise.all(procs.map(async ({ info, agent }): Promise<AgentSessionCandidate | null> => {
+    const claudeRegistry = agent === 'claude' ? await readClaudeRegistry(info.pid) : null
+    const session = classifyAgentProcess(info, agent, process.platform, claudeRegistry)
+    if (!session || session.kind === 'background') return null
+    return { session, claudeRegistry }
+  }))
+  const base = [...scannedSessions.filter((item) => item !== null), ...appServerItems]
 
-  const enriched = (await Promise.all(base.map(async ({ session: s, rollout }) => ({
+  const enriched = (await Promise.all(base.map(async ({ session: s, rollout, claudeRegistry }) => ({
     session: {
       ...s,
       gitRoot: await findGitRoot(s.cwd),
       busy: sampleBusy(s.pid, cpuByPid.get(s.pid) ?? 0),
       focusable:
         desktopPids.has(s.pid) || (s.kind === 'ide'
-          ? canFocusTerminals || (caps.ideClis.get(ideCliFor(s.ide!) ?? '') ?? false)
+          ? canFocusWindowsByPid || (caps.ideClis.get(ideCliFor(s.ide!) ?? '') ?? false)
         : s.kind === 'terminal' ? canFocusTerminals
         : false),
     },
     rollout,
+    claudeRegistry,
   }))))
     .sort((a, b) => a.session.cwd.localeCompare(b.session.cwd) || a.session.pid - b.session.pid)
 
@@ -1200,9 +1211,9 @@ export async function listAgentSessions(): Promise<{
   // files, and each claim must be visible to the next resolution.
   const claimedTranscripts = new Set<string>()
   const sessions: AgentSession[] = []
-  for (const { session: s, rollout } of enriched) {
+  for (const { session: s, rollout, claudeRegistry } of enriched) {
     if (s.agent === 'claude') {
-      const { title, busy } = await claudeSessionInfo(s, claimedTranscripts)
+      const { title, busy } = await claudeSessionInfo(s, claudeRegistry ?? null, claimedTranscripts)
       // The registry's self-reported status beats the CPU heuristic.
       sessions.push({ ...s, title, busy: busy ?? s.busy })
     } else {
@@ -1318,7 +1329,8 @@ export async function focusAgentSession(pid: number, cwdOverride?: string): Prom
       return { ok: false, error: `Could not activate ${basename(desktopApp, '.app')}: ${err instanceof Error ? err.message : String(err)}` }
     }
   }
-  const session = classifyAgentProcess(info, agent)
+  const claudeRegistry = agent === 'claude' ? await readClaudeRegistry(pid) : null
+  const session = classifyAgentProcess(info, agent, process.platform, claudeRegistry)
   if (!session) return { ok: false, error: `Process ${pid} is not a focusable agent session` }
   if (cwdOverride) session.cwd = cwdOverride
 
@@ -1334,8 +1346,9 @@ export async function focusAgentSession(pid: number, cwdOverride?: string): Prom
     if (method) return { ok: true, method }
 
     const cli = ideCliFor(session.ide!)
+    if (!cli) return { ok: false, error: `No matching window found for ${session.ide}` }
     const caps = await getCapabilities()
-    if (!cli || !caps.ideClis.get(cli)) {
+    if (!caps.ideClis.get(cli)) {
       return { ok: false, error: `IDE CLI for ${session.ide} not found in PATH` }
     }
     await execFile(cli, [session.cwd])

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { copyFile, link, mkdtemp, rm } from 'node:fs/promises'
+import { copyFile, link, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -29,6 +29,44 @@ function processInfo(overrides: Partial<ProcessInfo>): ProcessInfo {
 }
 
 describe('listAgentSessions', () => {
+  test.skipIf(process.platform !== 'linux')('lists a live Claude Desktop session without a terminal', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'ingit-claude-desktop-'))
+    const executable = join(home, 'claude')
+    const registryDir = join(home, '.claude', 'sessions')
+    const worktree = join(home, 'worktree')
+    let child: Bun.Subprocess | undefined
+
+    try {
+      await symlink(process.execPath, executable)
+      await mkdir(registryDir, { recursive: true })
+      await mkdir(worktree)
+      await writeFile(join(worktree, '.git'), 'gitdir: ../repo/.git/worktrees/task\n')
+      child = Bun.spawn([executable, '-e', 'setInterval(() => {}, 1000)'], {
+        cwd: home, detached: true, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore',
+      })
+      await writeFile(join(registryDir, `${child.pid}.json`), JSON.stringify({
+        entrypoint: 'claude-desktop', cwd: worktree, name: 'Desktop task', nameSource: 'user', status: 'busy',
+      }))
+
+      const scan = Bun.spawn([process.execPath, '-e', `
+        import { listAgentSessions } from ${JSON.stringify(import.meta.resolve('../src/agent-sessions.ts'))}
+        const { sessions } = await listAgentSessions()
+        console.log(JSON.stringify(sessions.find(({ pid }) => pid === ${child.pid}) ?? null))
+      `], { env: { ...process.env, HOME: home }, stdout: 'pipe', stderr: 'inherit' })
+      const session = await new Response(scan.stdout).json()
+
+      expect(await scan.exited).toBe(0)
+      expect(session).toMatchObject({
+        pid: child.pid, agent: 'claude', kind: 'ide', ide: 'Claude Desktop', tty: null,
+        cwd: worktree, gitRoot: worktree, title: 'Desktop task', busy: true,
+      })
+    } finally {
+      child?.kill()
+      await child?.exited
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   test.skipIf(process.platform !== 'darwin')('lists sessions without procfs on macOS', async () => {
     const result = await listAgentSessions()
 
