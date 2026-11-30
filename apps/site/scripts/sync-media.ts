@@ -19,6 +19,8 @@ const showcase = [
   '07-move-branch',
 ]
 
+const productScreenshots = ['linked-worktrees', 'stash-detail', 'finishing-flow', 'checkout-terminal']
+
 await Promise.all([
   ...showcase.flatMap((name) => [
     cp(join(repoRoot, `video-showcase/${name}.mp4`), join(mediaRoot, `showcase/${name}.mp4`)),
@@ -52,18 +54,9 @@ await Promise.all([
     join(repoRoot, 'apps/client/public/press-kit/png/dark/ingit-icon-512.png'),
     join(siteRoot, 'public/icon-512.png'),
   ),
-  cp(
-    join(siteRoot, 'assets/product-screenshots/linked-worktrees.png'),
-    join(mediaRoot, 'product/linked-worktrees.png'),
-  ),
-  cp(
-    join(siteRoot, 'assets/product-screenshots/stash-detail.png'),
-    join(mediaRoot, 'product/stash-detail.png'),
-  ),
-  cp(
-    join(siteRoot, 'assets/product-screenshots/finishing-flow.png'),
-    join(mediaRoot, 'product/finishing-flow.png'),
+  ...productScreenshots.map((name) =>
+    cp(join(siteRoot, `assets/product-screenshots/${name}.png`), join(mediaRoot, `product/${name}.png`)),
   ),
 ])
 
-console.log(`Synced ${showcase.length} showcase videos, 3 product screenshots, and the Remotion hero film.`)
+console.log(`Synced ${showcase.length} showcase videos, ${productScreenshots.length} product screenshots, and the Remotion hero film.`)

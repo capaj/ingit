@@ -4,6 +4,7 @@ import GraphMorph from '../components/GraphMorph.astro'
 
 const repoURL = 'https://github.com/capaj/ingit'
 const installCommand = 'npm install --global @ingit/cli'
+const checkoutScreenshot = '/media/product/checkout-terminal.png'
 const tickerItems = [
   'COMMIT GRAPH',
   'LINKED WORKTREES',
@@ -281,6 +282,28 @@ const showcase = [
               ></video>
               <div class="media-glow" aria-hidden="true"></div>
             </div>
+            {item.slug === '01-switch-branches' && (
+              <figure id="checkout-terminal" class="product-update product-update--checkout">
+                <a class="product-update__media reveal" href={checkoutScreenshot}>
+                  <span class="window-bar">
+                    <span aria-hidden="true"><i></i><i></i><i></i></span>
+                    <code aria-hidden="true">checkout terminal</code>
+                    <small>View full size <span aria-hidden="true">↗</span></small>
+                  </span>
+                  <img
+                    src={checkoutScreenshot}
+                    width="1440"
+                    height="900"
+                    loading="lazy"
+                    alt="The terminal beneath Checkout shows Git switching to quick-search and reporting eight insertions in src/search.ts."
+                  />
+                </a>
+                <figcaption class="product-update__copy reveal" data-delay="1">
+                  <h4>Live checkout <em>output.</em></h4>
+                  <p>Click Checkout to see each Git command and its output as it runs. The terminal stays at that spot in the graph, so you can scroll back to read the result.</p>
+                </figcaption>
+              </figure>
+            )}
           </article>
         ))}
       </div>

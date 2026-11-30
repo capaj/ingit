@@ -451,6 +451,9 @@
   }
   .product-update--stash { --accent: var(--pink); }
   .product-update--finish { --accent: var(--green); }
+  .product-update--checkout { --accent: var(--blue); grid-column: 1 / -1; scroll-margin-block-start: 88px; }
+  .product-update--checkout .product-update__media { display: block; cursor: zoom-in; }
+  .product-update--checkout .window-bar small { font-size: 11px; letter-spacing: .03em; }
   .product-update--reverse { grid-template-columns: minmax(280px, .6fr) minmax(580px, 1.5fr); }
   .product-update--reverse .product-update__media { grid-column: 2; grid-row: 1; }
   .product-update--reverse .product-update__copy { grid-column: 1; grid-row: 1; }
@@ -473,8 +476,8 @@
   .product-update__index i { flex: 1; height: 1px; background: color-mix(in srgb, var(--accent) 40%, transparent); }
   .product-update__index small { color: #4f515c; font-size: 9px; }
   .product-update__kicker { margin-bottom: 14px; color: var(--accent); font-family: var(--mono); font-size: 9px; font-weight: 600; letter-spacing: .14em; }
-  .product-update__copy h3 { margin-bottom: 23px; font-family: var(--display); font-size: clamp(40px, 4.2vw, 64px); font-weight: 720; letter-spacing: -.06em; line-height: .95; }
-  .product-update__copy h3 em { color: var(--accent); }
+  .product-update__copy :is(h3, h4) { margin: 0 0 23px; font-family: var(--display); font-size: clamp(40px, 4.2vw, 64px); font-weight: 720; letter-spacing: -.06em; line-height: .95; }
+  .product-update__copy em { color: var(--accent); }
   .product-update__copy > p:not(.product-update__kicker) { max-width: 430px; color: #81838e; font-size: 14px; line-height: 1.78; }
   .product-update__tags { display: flex; flex-wrap: wrap; gap: 7px; margin: 28px 0 0; padding: 0; list-style: none; }
   .product-update__tags li { padding: 6px 8px; border: 1px solid color-mix(in srgb, var(--accent) 22%, #282931); border-radius: 2px; background: color-mix(in srgb, var(--accent) 5%, #0c0d12); color: #888a95; font-family: var(--mono); font-size: 7px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; }
