@@ -77,13 +77,15 @@ async function globalPackages(manager: PackageManager, run: RunCommand): Promise
   if (manager === 'pnpm') {
     const output = await query(run, manager, ['list', '--global', '--depth=0', '--json'])
     try {
-      // pnpm 11+ has separate install groups; earlier versions have one root.
       const groups: unknown = JSON.parse(output ?? '')
       if (!Array.isArray(groups)) return []
       return groups.flatMap((group) => {
         const dependency = group?.dependencies?.[PACKAGE]
-        if (!dependency || typeof group.path !== 'string' || !isAbsolute(group.path)) return []
-        if (/^(link:|file:)/.test(dependency.version ?? '')) return []
+        if (!dependency || /^(link:|file:)/.test(dependency.version ?? '')) return []
+        // A shared global root can contain separate install groups. The
+        // dependency path points to the package inside its own group.
+        if (typeof dependency.path === 'string' && isAbsolute(dependency.path)) return [dependency.path]
+        if (typeof group.path !== 'string' || !isAbsolute(group.path)) return []
         return [join(group.path, 'node_modules', PACKAGE)]
       })
     } catch { return [] }
@@ -196,10 +198,18 @@ export async function autoUpdate({
     }
     release = await acquireLock(join(dirname(settingsPath), 'auto-update.lock'))
     if (!release || !(await getAppSettings(settingsPath)).autoUpdate) return null
-    // Another launcher may have updated the package while we waited.
-    const installed = await readManifest(installation.packageDir)
-    const launcher = join(installation.packageDir, 'bin', 'ingit.cjs')
-    if (installed.version && compareVersions(installed.version, version) !== -1) return launcher
+    // Another launcher may have updated the package and moved its pnpm group
+    // while we waited for the lock.
+    const candidates = installation.manager === 'pnpm'
+      ? await globalPackages('pnpm', run)
+      : [installation.packageDir]
+    if (candidates.length === 0) return null
+    for (const candidate of candidates) {
+      const installed = await readManifest(candidate)
+      if (installed.version && compareVersions(installed.version, version) !== -1) {
+        return join(candidate, 'bin', 'ingit.cjs')
+      }
+    }
     const command = updateArguments(installation.manager, version)
     log(`ingit: updating ${manifest.version} → ${version} (${installation.manager} ${command.join(' ')})`)
     const result = await run(installation.manager, command, true)

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { autoUpdate, detectGlobalInstallation, fetchLatestVersion, updateArguments, type PackageManager, type RunCommand } from '../src/auto-update.js'
@@ -57,30 +57,39 @@ describe('automatic CLI updates', () => {
     expect(f.commands[0]?.[0]).toBe('pnpm')
   })
 
-  test('handles pnpm store symlinks and moving install groups', async () => {
+  test('follows pnpm dependency paths across global install groups', async () => {
     const f = await fixture('pnpm')
+    const globalRoot = dirname(f.root)
     const oldPackage = join(f.dir, 'store', 'old', 'node_modules', '@ingit', 'cli')
+    const oldLink = join(globalRoot, 'old-group', 'node_modules', '@ingit', 'cli')
+    const newPackage = join(globalRoot, 'new-group', 'node_modules', '@ingit', 'cli')
     await mkdir(dirname(oldPackage), { recursive: true })
-    const { rename } = await import('node:fs/promises')
     await rename(f.packageDir, oldPackage)
-    await symlink(oldPackage, f.packageDir, 'dir')
-    const newRoot = join(f.dir, 'new-group', 'node_modules')
-    const newPackage = join(newRoot, '@ingit', 'cli')
-    let updated = false
+    await mkdir(dirname(oldLink), { recursive: true })
+    await symlink(oldPackage, oldLink, 'dir')
+    let installs = 0
     const run: RunCommand = async (manager, args, install) => {
+      if (manager !== 'pnpm') return f.run(manager, args, install)
       if (!install) {
-        if (manager === 'pnpm' && updated) return {
-          code: 0, stdout: JSON.stringify([{ path: dirname(newRoot), dependencies: { '@ingit/cli': { version: '1.1.0' } } }]),
+        const dependency = installs ? { path: newPackage, version: '1.1.0' } : { path: oldLink, version: '1.0.0' }
+        return {
+          code: 0,
+          stdout: JSON.stringify([{ path: globalRoot, dependencies: { '@ingit/cli': dependency } }]),
         }
-        return f.run(manager, args)
       }
       await mkdir(join(newPackage, 'bin'), { recursive: true })
       await writeFile(join(newPackage, 'package.json'), JSON.stringify({ name: '@ingit/cli', version: '1.1.0' }))
       await writeFile(join(newPackage, 'bin', 'ingit.cjs'), '// new launcher')
-      updated = true
+      await rm(oldLink)
+      installs++
       return { code: 0, stdout: '' }
     }
-    expect(await autoUpdate({ ...f.options, packageDir: oldPackage, run })).toBe(join(newPackage, 'bin', 'ingit.cjs'))
+    const options = { ...f.options, packageDir: oldPackage, run }
+    const launchers = await Promise.all([autoUpdate(options), autoUpdate(options)])
+    const launcher = join(newPackage, 'bin', 'ingit.cjs')
+    expect(launchers).toEqual([launcher, launcher])
+    expect(installs).toBe(1)
+    expect(f.warnings).toEqual([])
   })
 
   test('opt-out prevents registry and package-manager calls', async () => {
