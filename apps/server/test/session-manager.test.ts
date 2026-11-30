@@ -87,4 +87,27 @@ describe('SessionManager.openRepo', () => {
     expect(reopened.head.refName).toBe('refs/heads/feature')
     manager.closeAll()
   })
+
+  test('releases cached linked checkout handles and restores the session if Git refuses removal', async () => {
+    const storeFile = join(await makeTempDir('ingit-session-store-'), 'recent-repos.json')
+    const manager = new SessionManager(new RecentReposStore(storeFile))
+    const main = await createRepo('ingit-session-cleanup-')
+    const linked = join(await makeTempDir('ingit-session-linked-'), 'topic')
+    await runGit(['worktree', 'add', '-b', 'topic', linked], main)
+    try {
+      const { repoId } = await manager.openRepo(main)
+      const cached = await manager.openRepo(linked)
+      await runGit(['worktree', 'lock', linked], main)
+      await expect(manager.removeWorktree(repoId, linked)).rejects.toThrow('locked')
+      expect((await manager.getSession(cached.repoId)?.getStatus())?.branch).toBe('topic')
+
+      await runGit(['worktree', 'unlock', linked], main)
+      const [row] = await manager.getSession(repoId)!.getWorktreeCleanupCandidates()
+      await manager.removeWorktree(repoId, linked, false, { ...row, registeredAt: row.registeredAt! })
+      expect(manager.getSession(cached.repoId)).toBeUndefined()
+      expect((await manager.getSession(repoId)?.getWorktrees())?.map((tree) => tree.path)).toEqual([main])
+    } finally {
+      manager.closeAll()
+    }
+  })
 })

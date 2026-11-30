@@ -7,8 +7,11 @@ import type {
   WorktreeSummary,
 } from '@ingit/rpc-contract'
 import { NativeConfirmDialog } from './NativeDialogs'
+import { WorktreeCleanupButton } from './WorktreeCleanupDialog'
+import { worktreeDisplayName } from '../worktrees'
 
 interface RefsSidebarProps {
+  repoId: string | null
   refs: RefSummary[]
   remotes: RemoteSummary[]
   selectedRemoteName: string | null
@@ -42,6 +45,7 @@ const KIND_LABELS: Record<ListedRefKind, string> = {
 const KIND_ORDER: RefKind[] = ['head', 'remote', 'tag']
 
 export function RefsSidebar({
+  repoId,
   refs,
   remotes,
   selectedRemoteName,
@@ -409,53 +413,19 @@ export function RefsSidebar({
       </div>
 
       <div>
-        <button
-          type="button"
-          onClick={() => setWorktreesExpanded((expanded) => !expanded)}
-          aria-expanded={filter ? true : worktreesExpanded}
-          style={{
-            width: '100%',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '6px 14px',
-            background: 'none',
-            border: 'none',
-            color: '#a6adc8',
-            fontSize: 12,
-            fontWeight: 600,
-            cursor: 'pointer',
-            textAlign: 'left',
-            fontFamily: 'inherit',
-          }}
-        >
-          <span
-            aria-hidden="true"
-            style={{
-              display: 'inline-block',
-              transform: !filter && !worktreesExpanded ? 'rotate(-90deg)' : 'rotate(0deg)',
-              transition: 'transform 0.15s',
-              fontSize: 10,
-              lineHeight: 1,
-            }}
+        <div className="worktree-section-heading">
+          <button
+            type="button"
+            className="worktree-section-toggle"
+            onClick={() => setWorktreesExpanded((expanded) => !expanded)}
+            aria-expanded={filter ? true : worktreesExpanded}
           >
-            ▼
-          </span>
-          Worktrees
-          <span
-            style={{
-              marginLeft: 'auto',
-              background: '#313244',
-              borderRadius: 8,
-              padding: '1px 6px',
-              fontSize: 10,
-              color: '#6c7086',
-              fontWeight: 500,
-            }}
-          >
-            {filteredWorktrees.length}
-          </span>
-        </button>
+            <span aria-hidden="true" className="worktree-section-arrow">▼</span>
+            Worktrees
+            <span className="worktree-section-count">{filteredWorktrees.length}</span>
+          </button>
+          {repoId && <WorktreeCleanupButton key={repoId} repoId={repoId} disabled={removingWorktreePath !== null} />}
+        </div>
 
         {(filter || worktreesExpanded) && (
           <div>
@@ -1147,13 +1117,6 @@ function RefIcon({ kind, isCurrent }: { kind: RefKind; isCurrent?: boolean }) {
   if (kind === 'head') return <span style={{ ...style, color: isCurrent ? '#a6e3a1' : '#89b4fa' }}>{isCurrent ? '●' : '⎇'}</span>
   if (kind === 'remote') return <span style={{ ...style, color: isCurrent ? '#89b4fa' : '#94e2d5' }}>{isCurrent ? '●' : '◉'}</span>
   return <span style={{ ...style, color: '#f9e2af' }}>◆</span>
-}
-
-function worktreeDisplayName(worktree: WorktreeSummary): string {
-  if (worktree.branchShortName) return worktree.branchShortName
-  if (worktree.detached && worktree.headSha) return `Detached at ${worktree.headSha.slice(0, 8)}`
-  const normalized = worktree.path.replace(/[\\/]+$/, '')
-  return normalized.split(/[\\/]+/).at(-1) || worktree.path
 }
 
 function WorktreeIcon({ current }: { current: boolean }) {

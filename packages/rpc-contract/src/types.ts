@@ -110,6 +110,16 @@ export interface WorktreeSummary {
   prunableReason?: string
 }
 
+export interface WorktreeCleanupCandidate extends WorktreeSummary {
+  /** Modification time of the checkout's .git link, in Unix milliseconds. */
+  registeredAt: number | null
+  blockedReason: string | null
+}
+
+export interface ExpectedWorktree extends Pick<WorktreeSummary, 'headSha' | 'branchRef'> {
+  registeredAt: number
+}
+
 /** Lightweight dirty-state metadata used to render every linked worktree. */
 export interface WorktreeGraphState {
   path: string

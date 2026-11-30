@@ -2,6 +2,7 @@ import { createORPCClient } from '@orpc/client'
 import { RPCLink } from '@orpc/client/websocket'
 import type { contract, ContractRouterClient } from '@ingit/rpc-contract'
 import type {
+  ExpectedWorktree,
   HistoryQuery,
   InProgressOperationKind,
   PackageManagerInstallEvent,
@@ -120,8 +121,16 @@ export function getWorktrees(repoId: string) {
   return ensureClient().getWorktrees({ repoId })
 }
 
-export function removeWorktree(repoId: string, path: string, moveCurrentBranchToMain = false) {
-  return ensureClient().removeWorktree({ repoId, path, moveCurrentBranchToMain })
+export function getWorktreeCleanupCandidates(repoId: string, signal: AbortSignal) {
+  return (ensureClient() as ContractRouterClient<typeof contract>).getWorktreeCleanupCandidates({ repoId }, { signal })
+}
+
+export function estimateWorktreeCleanup(repoId: string, paths: string[], signal: AbortSignal) {
+  return (ensureClient() as ContractRouterClient<typeof contract>).estimateWorktreeCleanup({ repoId, paths }, { signal })
+}
+
+export function removeWorktree(repoId: string, path: string, moveCurrentBranchToMain = false, expectedWorktree?: ExpectedWorktree) {
+  return (ensureClient() as ContractRouterClient<typeof contract>).removeWorktree({ repoId, path, moveCurrentBranchToMain, expectedWorktree })
 }
 
 export function getStatus(repoId: string) {

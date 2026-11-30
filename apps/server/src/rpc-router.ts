@@ -136,11 +136,18 @@ export const router = os.router({
     return session.getWorktrees()
   }),
 
+  getWorktreeCleanupCandidates: os.getWorktreeCleanupCandidates.handler(({ input, signal }) =>
+    getSession(input.repoId).getWorktreeCleanupCandidates(signal).catch(rethrowWithDetail)),
+
+  estimateWorktreeCleanup: os.estimateWorktreeCleanup.handler(({ input, signal }) =>
+    getSession(input.repoId).estimateWorktreeCleanup(input.paths, signal).catch(rethrowWithDetail)),
+
   removeWorktree: os.removeWorktree.handler(async ({ input }) => {
     const result = await sessionManager.removeWorktree(
       input.repoId,
       input.path,
       input.moveCurrentBranchToMain,
+      input.expectedWorktree,
     ).catch(rethrowWithDetail)
     return { ok: true, ...result }
   }),

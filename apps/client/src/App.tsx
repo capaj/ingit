@@ -634,6 +634,7 @@ function ConnectedRefsSidebar({
 }) {
   const {
     refs,
+    repoId,
     remotes,
     selectedRemoteName,
     githubForkSuggestion,
@@ -653,6 +654,7 @@ function ConnectedRefsSidebar({
     selectedSha,
   } = useAppStore(useShallow((state) => ({
     refs: state.refs,
+    repoId: state.repoId,
     remotes: state.remotes,
     selectedRemoteName: state.selectedRemoteName,
     githubForkSuggestion: state.githubForkSuggestion,
@@ -674,6 +676,7 @@ function ConnectedRefsSidebar({
 
   return (
     <RefsSidebar
+      repoId={repoId}
       refs={refs}
       remotes={remotes}
       selectedRemoteName={selectedRemoteName}

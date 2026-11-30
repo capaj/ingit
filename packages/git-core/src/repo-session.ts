@@ -11,6 +11,7 @@ import type {
   WorktreeDiffArea,
   CommitFileDiffResponse,
   WorktreeSummary,
+  ExpectedWorktree,
   WorktreeGraphState,
   RemoteSummary,
   StashSummary,
@@ -28,6 +29,7 @@ import { parseStatus } from './parsers/status-parser.js'
 import { readWorktreeChanges } from './parsers/worktree-changes-parser.js'
 import { parseCommitDiff, parseStashDiff } from './parsers/diff-tree-parser.js'
 import { parseWorktreeList } from './parsers/worktree-list-parser.js'
+import { estimateWorktreeCleanup, getWorktreeCleanupCandidates, inspectWorktreeForCleanup } from './worktree-cleanup.js'
 import { streamRevList, streamRevListWithMeta } from './parsers/rev-list-parser.js'
 import type { RevListEntry, RevListEntryWithMeta } from './parsers/rev-list-parser.js'
 import { ZiggitRepo } from './ziggit-ffi.js'
@@ -55,6 +57,9 @@ export interface ResolvedRef {
 export interface RemoveWorktreeOptions {
   /** Move a currently-open linked worktree's branch to the main worktree first. */
   moveCurrentBranchToMain?: boolean
+  expectedWorktree?: ExpectedWorktree
+  /** Cached session whose Git processes hold the linked directory open on Windows. */
+  linkedSession?: RepoSession
 }
 
 export interface RemoveWorktreeResult {
@@ -398,6 +403,18 @@ export class RepoSession {
     return parseWorktreeList(stdout, this.rootPath)
   }
 
+  async getWorktreeCleanupCandidates(signal?: AbortSignal) {
+    return getWorktreeCleanupCandidates(await this.getWorktrees(), signal)
+  }
+
+  async estimateWorktreeCleanup(paths: string[], signal?: AbortSignal) {
+    const [worktrees, common] = await Promise.all([
+      this.getWorktrees(),
+      runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], this.rootPath, { signal }),
+    ])
+    return estimateWorktreeCleanup(worktrees, paths, common.stdout.replace(/\r?\n$/, ''), signal)
+  }
+
   async removeWorktree(
     path: string,
     options: RemoveWorktreeOptions = {},
@@ -407,8 +424,24 @@ export class RepoSession {
     const target = worktrees.find((worktree) => resolve(worktree.path) === requestedPath)
 
     if (!target) throw new Error(`Worktree is not registered: ${path}`)
+    if (options.expectedWorktree) {
+      const current = await inspectWorktreeForCleanup(target, worktrees)
+      if (current.blockedReason) throw new Error(current.blockedReason)
+      const expected = options.expectedWorktree
+      if (current.registeredAt !== expected.registeredAt || current.headSha !== expected.headSha
+        || current.branchRef !== expected.branchRef) {
+        throw new Error('This checkout changed since the preview. Refresh to review it again.')
+      }
+    }
     if (!target.isCurrent) {
-      await runGit(['worktree', 'remove', target.path], this.rootPath)
+      if (target === worktrees[0]) throw new Error('The main worktree cannot be removed')
+      if (options.linkedSession && resolve(options.linkedSession.rootPath) === requestedPath) {
+        await options.linkedSession.closeForWorktreeRemoval()
+      }
+      // Keep Git's final cleanliness check consistent with the cleanup preview.
+      const args = options.expectedWorktree ? ['-c', 'status.showUntrackedFiles=normal'] : []
+      // Large ignored directories can take minutes to delete on a hard drive.
+      await runGit([...args, 'worktree', 'remove', target.path], this.rootPath, { timeout: 0 })
       return { worktrees: await this.getWorktrees() }
     }
 

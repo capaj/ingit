@@ -7,7 +7,7 @@ import {
   RepoSession,
   type RemoveWorktreeResult,
 } from '@ingit/git-core'
-import type { OpenRepoResponse } from '@ingit/rpc-contract'
+import type { ExpectedWorktree, OpenRepoResponse } from '@ingit/rpc-contract'
 import { RecentReposStore } from './recent-repos-store.js'
 
 function expandTilde(p: string): string {
@@ -82,31 +82,35 @@ export class SessionManager {
     repoId: string,
     path: string,
     moveCurrentBranchToMain = false,
+    expectedWorktree?: ExpectedWorktree,
   ): Promise<RemoveWorktreeResult> {
     const session = this.sessions.get(repoId)
     if (!session) throw new Error(`No session found for repoId: ${repoId}`)
+    const linkedSession = [...this.sessions.values()].find((other) =>
+      other !== session && resolve(other.rootPath) === resolve(path))
 
     try {
-      const result = await session.removeWorktree(path, { moveCurrentBranchToMain })
+      const result = await session.removeWorktree(path, { moveCurrentBranchToMain, expectedWorktree, linkedSession })
 
       if (result.nextWorktreePath) {
         // The current session points at a directory that no longer exists. A
         // main-worktree session may also have cached the branch that was just
         // replaced, so force both paths to reopen with fresh state.
         this.closeSessionsAtPaths([session.rootPath, result.nextWorktreePath])
+      } else {
+        this.closeSessionsAtPaths([path])
       }
 
       return result
     } catch (err) {
-      // Removing the current worktree closes its long-lived git processes so
-      // Windows can delete the directory. If Git then rejects the removal,
-      // recreate the same logical session so the client remains usable.
-      if (session.isClosed) {
+      // If Git refuses after releasing a checkout's handles, keep its session usable.
+      const closed = session.isClosed ? session : linkedSession
+      if (closed?.isClosed && this.sessions.get(closed.repoId) === closed) {
         try {
-          const replacement = await RepoSession.open(session.rootPath, { repoId })
-          this.sessions.set(repoId, replacement)
+          const replacement = await RepoSession.open(closed.rootPath, { repoId: closed.repoId })
+          this.sessions.set(closed.repoId, replacement)
         } catch {
-          this.sessions.delete(repoId)
+          this.sessions.delete(closed.repoId)
         }
       }
       throw err

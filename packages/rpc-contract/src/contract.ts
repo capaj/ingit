@@ -60,6 +60,15 @@ export const WorktreeSummary = z.object({
   prunableReason: z.string().optional(),
 })
 
+const WorktreeCleanupCandidate = WorktreeSummary.extend({
+  registeredAt: z.number().nullable(),
+  blockedReason: z.string().nullable(),
+})
+
+const ExpectedWorktree = WorktreeSummary.pick({ headSha: true, branchRef: true }).extend({
+  registeredAt: z.number(),
+})
+
 export const WorktreeGraphState = z.object({
   path: z.string(),
   headSha: CommitSha,
@@ -346,11 +355,20 @@ export const contract = {
     .input(z.object({ repoId: RepoId }))
     .output(z.array(WorktreeSummary)),
 
+  getWorktreeCleanupCandidates: oc
+    .input(z.object({ repoId: RepoId }))
+    .output(z.array(WorktreeCleanupCandidate)),
+
+  estimateWorktreeCleanup: oc
+    .input(z.object({ repoId: RepoId, paths: z.array(z.string()).min(1) }))
+    .output(z.number().nonnegative()),
+
   removeWorktree: oc
     .input(z.object({
       repoId: RepoId,
       path: z.string(),
       moveCurrentBranchToMain: z.boolean().optional(),
+      expectedWorktree: ExpectedWorktree.optional(),
     }))
     .output(z.object({
       ok: z.boolean(),
