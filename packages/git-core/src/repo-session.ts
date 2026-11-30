@@ -19,7 +19,7 @@ import type {
   ImageDiff,
   ImagePreview,
 } from '@ingit/rpc-contract'
-import { runGit, GitCommandError, isNonFastForwardPushRejection } from './git-command.js'
+import { runGit, GitCommandError, isNonFastForwardPushRejection, type GitRunOptions } from './git-command.js'
 import { GitCommandScheduler } from './scheduler.js'
 import { CatFileProcess } from './cat-file-process.js'
 import { CommitHydrator } from './hydrator.js'
@@ -81,6 +81,7 @@ export class RepoSession {
   private readonly ziggit: ZiggitRepo | null
   private readonly forcePushEligibleBranches = new Map<string, string>()
   private inProgressRebaseBranch: string | null = null
+  private checkoutInProgress = false
   private closed = false
 
   private constructor(
@@ -674,7 +675,7 @@ export class RepoSession {
     return before || after ? { before, after } : undefined
   }
 
-  async getStashes(): Promise<StashSummary[]> {
+  async getStashes(options?: GitRunOptions): Promise<StashSummary[]> {
     const fieldSeparator = '\x1f'
     const recordSeparator = '\x1e'
     const format = [
@@ -684,7 +685,7 @@ export class RepoSession {
       '%ct',
       '%gs',
     ].join('%x1f') + '%x1e'
-    const { stdout } = await runGit(['stash', 'list', `--format=${format}`], this.rootPath)
+    const { stdout } = await runGit(['stash', 'list', `--format=${format}`], this.rootPath, options)
 
     return stdout
       .split(recordSeparator)
@@ -1020,11 +1021,11 @@ export class RepoSession {
     return stdout.trim()
   }
 
-  async resolveRef(ref: string): Promise<ResolvedRef | null> {
+  async resolveRef(ref: string, options?: GitRunOptions): Promise<ResolvedRef | null> {
     try {
       const [{ stdout: shaOut }, { stdout: fullNameOut }] = await Promise.all([
-        runGit(['rev-parse', '--verify', `${ref}^{commit}`], this.rootPath),
-        runGit(['rev-parse', '--symbolic-full-name', ref], this.rootPath),
+        runGit(['rev-parse', '--verify', `${ref}^{commit}`], this.rootPath, options),
+        runGit(['rev-parse', '--symbolic-full-name', ref], this.rootPath, options),
       ])
 
       const sha = shaOut.trim()
@@ -1063,11 +1064,11 @@ export class RepoSession {
     }
   }
 
-  private async getStashTip(): Promise<string | null> {
+  private async getStashTip(options: GitRunOptions): Promise<string | null> {
     const { stdout, code } = await runGit(
-      ['rev-parse', '--verify', 'refs/stash'],
+      ['rev-parse', '--verify', '--quiet', 'refs/stash'],
       this.rootPath,
-      { okCodes: [1, 128] },
+      { ...options, okCodes: [1, 128] },
     )
     return code === 0 ? stdout.trim() || null : null
   }
@@ -1077,27 +1078,27 @@ export class RepoSession {
    * refuses to run when the index contains staged changes, while Ungit's
    * stash/checkout/pop flow handles staged and unstaged work uniformly.
    */
-  private async createCheckoutAutoStash(ref: string): Promise<string | null> {
-    const previousTip = await this.getStashTip()
+  private async createCheckoutAutoStash(ref: string, options: GitRunOptions): Promise<string | null> {
+    const previousTip = await this.getStashTip(options)
     await runGit([
       'stash',
       'push',
       '--include-untracked',
       '-m',
       `ingit auto-stash before checkout ${ref}`,
-    ], this.rootPath)
-    const nextTip = await this.getStashTip()
+    ], this.rootPath, options)
+    const nextTip = await this.getStashTip(options)
     return nextTip && nextTip !== previousTip ? nextTip : null
   }
 
-  private async restoreCheckoutAutoStash(stashSha: string): Promise<void> {
-    const stash = (await this.getStashes()).find((entry) => entry.sha === stashSha)
+  private async restoreCheckoutAutoStash(stashSha: string, options: GitRunOptions): Promise<void> {
+    const stash = (await this.getStashes(options)).find((entry) => entry.sha === stashSha)
     if (!stash) {
       throw new Error(`Temporary checkout stash ${stashSha.slice(0, 8)} was not found`)
     }
     // Match Ungit: a normal pop migrates the file changes without requiring
     // the destination branch's index to have the same shape as the source.
-    await runGit(['stash', 'pop', stash.selector], this.rootPath)
+    await runGit(['stash', 'pop', stash.selector], this.rootPath, options)
   }
 
   private gitErrorDetail(err: unknown): string {
@@ -1111,9 +1112,19 @@ export class RepoSession {
   }
 
   /** Checkout always operates in this session's path, even when another worktree uses the branch. */
-  async checkout(ref: string): Promise<void> {
-    const resolved = await this.resolveRef(ref)
-    const autoStashSha = await this.createCheckoutAutoStash(ref)
+  async checkout(ref: string, onProgress?: GitRunOptions['onProgress']): Promise<void> {
+    if (this.checkoutInProgress) throw new Error('A checkout is already running in this worktree.')
+    this.checkoutInProgress = true
+    try {
+      await this.checkoutWithAutoStash(ref, { onProgress })
+    } finally {
+      this.checkoutInProgress = false
+    }
+  }
+
+  private async checkoutWithAutoStash(ref: string, options: GitRunOptions): Promise<void> {
+    const resolved = await this.resolveRef(ref, options)
+    const autoStashSha = await this.createCheckoutAutoStash(ref, options)
     let switched = false
 
     try {
@@ -1125,28 +1136,30 @@ export class RepoSession {
 
         await runGit([
           'checkout',
+          '--progress',
           '--ignore-other-worktrees',
           '-B',
           localBranchName,
           ref,
-        ], this.rootPath)
+        ], this.rootPath, options)
         switched = true
-        await runGit(['branch', `--set-upstream-to=${ref}`, localBranchName], this.rootPath)
+        await runGit(['branch', `--set-upstream-to=${ref}`, localBranchName], this.rootPath, options)
       } else {
         // Use git CLI — ziggit FFI only does tree checkout without switching HEAD.
         // The worktree is clean while the auto-stash is held, so checkout can
         // switch branches even when the user originally had staged files.
         await runGit([
           'checkout',
+          '--progress',
           '--ignore-other-worktrees',
           ref,
-        ], this.rootPath)
+        ], this.rootPath, options)
         switched = true
       }
     } catch (checkoutErr) {
       if (autoStashSha) {
         try {
-          await this.restoreCheckoutAutoStash(autoStashSha)
+          await this.restoreCheckoutAutoStash(autoStashSha, options)
         } catch (restoreErr) {
           throw new Error(
             `${switched ? `Switched to ${ref}, but checkout setup failed` : `Checkout of ${ref} failed`}: ${this.gitErrorDetail(checkoutErr)}\n`
@@ -1159,7 +1172,7 @@ export class RepoSession {
 
     if (autoStashSha) {
       try {
-        await this.restoreCheckoutAutoStash(autoStashSha)
+        await this.restoreCheckoutAutoStash(autoStashSha, options)
       } catch (restoreErr) {
         throw new Error(
           `Switched to ${ref}, but the original changes could not be restored automatically. `

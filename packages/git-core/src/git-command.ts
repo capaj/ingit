@@ -1,3 +1,4 @@
+import type { GitCommandEvent } from '@ingit/rpc-contract'
 import { createAbortError, readStreamText } from './bun-process.js'
 
 export class GitCommandError extends Error {
@@ -30,6 +31,7 @@ export interface GitRunResult {
 export interface GitRunOptions {
   timeout?: number
   signal?: AbortSignal
+  onProgress?: (event: GitCommandEvent) => void
   /**
    * Non-zero exit codes to treat as success (e.g. `git diff --no-index`
    * exits 1 when the files differ).
@@ -55,12 +57,13 @@ async function runGitWithBun(
   cwd: string,
   opts: GitRunOptions,
 ): Promise<GitRunResult> {
-  const { timeout = 30000, signal } = opts
+  const { timeout = 30000, signal, onProgress } = opts
 
   if (signal?.aborted) {
     throw createAbortError()
   }
 
+  onProgress?.({ type: 'command', args })
   const proc = Bun.spawn(['git', ...args], {
     cwd,
     stdin: null,
@@ -82,8 +85,8 @@ async function runGitWithBun(
   try {
     const [code, stdout, stderr] = await Promise.all([
       proc.exited,
-      readStreamText(proc.stdout),
-      readStreamText(proc.stderr),
+      readStreamText(proc.stdout, onProgress && ((text) => onProgress({ type: 'output', stream: 'stdout', text }))),
+      readStreamText(proc.stderr, onProgress && ((text) => onProgress({ type: 'output', stream: 'stderr', text }))),
     ])
 
     if (signal?.aborted || proc.signalCode === 'SIGTERM' && signal?.aborted) {

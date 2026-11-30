@@ -60,6 +60,8 @@ import {
   type LayoutNode,
 } from './graph-canvas/layout'
 import { NativeConfirmDialog, NativeTextInputDialog } from './NativeDialogs'
+import { CheckoutTerminal, checkoutAt, getCheckoutAnchor } from './CheckoutTerminal'
+import type { CheckoutAnchor } from '../checkout-output'
 
 export { buildLayout } from './graph-canvas/layout'
 
@@ -3887,20 +3889,18 @@ export function GraphCanvas() {
     selectGraphRef(refName)
   }, [selectGraphRef])
 
-  const runRefAction = useCallback((pendingAction: PendingRefAction) => {
+  const runRefAction = useCallback((pendingAction: PendingRefAction, anchor?: CheckoutAnchor) => {
     setPendingRefAction(pendingAction)
-    return performRefAction(
-      pendingAction.action,
-      pendingAction.refName,
-      pendingAction.sha,
-      pendingAction.force,
-    )
-      .finally(() => {
-        setPendingRefAction((current) => samePendingRefAction(current, pendingAction) ? null : current)
-      })
+    const { action, refName, sha, force } = pendingAction
+    const operation = action === 'checkout'
+      ? checkoutAt(anchor, sha, refName)
+      : performRefAction(action, refName, sha, force)
+    return operation.finally(() => {
+      setPendingRefAction((current) => samePendingRefAction(current, pendingAction) ? null : current)
+    })
   }, [performRefAction])
 
-  const handleRefActionClick = useCallback((refAction: VisibleRefAction) => {
+  const handleRefActionClick = useCallback((refAction: VisibleRefAction, button: HTMLButtonElement) => {
     if (!selectedRefName || !selectedRef) return
     if (pendingMutation) return
     setMergePreviewVisible(false)
@@ -3915,7 +3915,8 @@ export function GraphCanvas() {
       sha,
       force: !!refAction.force,
     }
-    runRefAction(pendingAction).catch((err) => {
+    const anchor = gitAction === 'checkout' ? getCheckoutAnchor(button) : undefined
+    runRefAction(pendingAction, anchor).catch((err) => {
       if (
         refAction.action === 'push'
         && !refAction.force
@@ -4377,8 +4378,11 @@ export function GraphCanvas() {
 
   if (!layout) {
     return (
-      <div style={{ flex: 1, height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#45475a', fontSize: 13 }}>
-        No commits to display
+      <div style={{ flex: 1, height: '100%', position: 'relative', overflow: 'auto' }}>
+        <CheckoutTerminal view="history" zoom={zoom} />
+        <div style={{ height: '100%', display: 'grid', placeItems: 'center', color: '#45475a', fontSize: 13 }}>
+          No commits to display
+        </div>
       </div>
     )
   }
@@ -4835,6 +4839,10 @@ export function GraphCanvas() {
         </div>
       </div>
 
+      <CheckoutTerminal
+        view="history" zoom={renderedZoom} translateX={graphTranslateX} translateY={graphTranslateY}
+        transition={`transform ${cameraTransition}`}
+      />
       {/* Outer spacer sized to scaled content for correct scrollbar */}
       <div style={{ width: scaledW, height: scaledH, position: 'relative', zIndex: 10 }}>
       {/* Inner content scaled via transform */}
@@ -5569,10 +5577,7 @@ export function GraphCanvas() {
           const nodeActions = !refActionInFlight && node.row.sha === selectedSha ? visibleCommitActions : []
           const showsSelectedRef = !!selectedRefName && node.row.refNames.includes(selectedRefName)
           const rowRefActions = showsSelectedRef ? selectedRefActions : []
-          const pendingRowRefAction = refActionInFlight && showsSelectedRef && pendingRefAction
-            ? rowRefActions.find((refAction) => refAction.action === pendingRefAction.action)
-              ?? pendingRefAction
-            : null
+          const pendingRowRefAction = pendingRefAction?.sha === node.row.sha ? pendingRefAction : null
           const visibleRowRefActions = refActionInFlight
             ? (pendingRowRefAction ? [pendingRowRefAction] : [])
             : rowRefActions
@@ -5659,8 +5664,10 @@ export function GraphCanvas() {
                       key={refAction.action}
                       label={refAction.label}
                       tone={refAction.tone}
+                      disabled={pendingMutation}
+                      title={pendingMutation && !pendingRowRefAction ? 'Another Git operation is running' : undefined}
                       loading={!!pendingRowRefAction && refAction.action === pendingRowRefAction.action}
-                      onClick={() => handleRefActionClick(refAction)}
+                      onClick={(event) => handleRefActionClick(refAction, event.currentTarget)}
                     />
                   ))}
                 </div>

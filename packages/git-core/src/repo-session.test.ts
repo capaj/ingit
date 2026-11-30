@@ -348,7 +348,12 @@ describe('RepoSession.checkout', () => {
 
       expect((await checkoutSession.getRefs()).find((ref) => ref.shortName === 'main')?.upstream).toBeUndefined()
 
-      await checkoutSession.checkout('origin/main')
+      const commands: string[][] = []
+      await checkoutSession.checkout('origin/main', (event) => {
+        if (event.type === 'command') commands.push(event.args)
+      })
+      expect(commands).toContainEqual(['checkout', '--progress', '--ignore-other-worktrees', '-B', 'main', 'origin/main'])
+      expect(commands).toContainEqual(['branch', '--set-upstream-to=origin/main', 'main'])
 
       expect(checkoutSession.rootPath).toBe(worktreePath)
       expect(await currentBranch(worktreePath)).toBe('main')

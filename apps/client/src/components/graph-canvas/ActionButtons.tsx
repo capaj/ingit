@@ -322,15 +322,17 @@ export function RefActionButton({
   disabled = false,
   loading = false,
   iconOnly = false,
+  title,
 }: {
   label: string
-  onClick: () => void
+  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void
   tone: 'neutral' | 'warning' | 'danger' | 'success'
   size?: 'default' | 'compact'
   variant?: 'solid' | 'ghost'
   disabled?: boolean
   loading?: boolean
   iconOnly?: boolean
+  title?: string
 }) {
   const compact = size === 'compact'
   const ghost = variant === 'ghost'
@@ -369,12 +371,12 @@ export function RefActionButton({
       onClick={(e) => {
         e.stopPropagation()
         if (isInactive) return
-        onClick()
+        onClick(e)
       }}
       disabled={isInactive}
       aria-busy={loading || undefined}
       aria-label={iconOnly ? label : undefined}
-      title={iconOnly ? label : undefined}
+      title={title ?? (iconOnly ? label : undefined)}
       style={{
         display: 'inline-flex',
         alignItems: 'center',

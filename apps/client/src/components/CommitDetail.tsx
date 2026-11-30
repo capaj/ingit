@@ -31,7 +31,8 @@ interface CommitDetailProps {
   ciState?: CIStatusState
   ciRuns?: CIRun[]
   githubUrl?: string | null
-  onCheckout?: (sha: string) => void
+  onCheckout?: (sha: string, button: HTMLButtonElement) => void
+  checkoutDisabled?: boolean
   onNavigate?: (sha: string) => void
 }
 
@@ -81,7 +82,7 @@ function formatDate(unix: number): string {
   })
 }
 
-export function CommitDetail({ commit, diff, branchName, prs, authorAvatarUrl, ciState, ciRuns, githubUrl, onCheckout, onNavigate }: CommitDetailProps) {
+export function CommitDetail({ commit, diff, branchName, prs, authorAvatarUrl, ciState, ciRuns, githubUrl, onCheckout, checkoutDisabled, onNavigate }: CommitDetailProps) {
   const detailRef = useRef<HTMLDivElement>(null)
   const [edge, setEdge] = useState<'top' | 'bottom'>('bottom')
 
@@ -166,7 +167,7 @@ export function CommitDetail({ commit, diff, branchName, prs, authorAvatarUrl, c
             <SmallButton label="Navigate to" onClick={() => onNavigate(commit.sha)} />
           )}
           {onCheckout && (
-            <SmallButton label="Checkout" onClick={() => onCheckout(commit.sha)} />
+            <SmallButton label="Checkout" disabled={checkoutDisabled} onClick={(event) => onCheckout(commit.sha, event.currentTarget)} />
           )}
         </div>
         <p
@@ -637,11 +638,12 @@ function CILoadingRow() {
   )
 }
 
-function SmallButton({ label, onClick }: { label: string; onClick: () => void }) {
+function SmallButton({ label, onClick, disabled }: { label: string; onClick: React.MouseEventHandler<HTMLButtonElement>; disabled?: boolean }) {
   return (
     <button
       onClick={onClick}
-      title={label}
+      disabled={disabled}
+      title={disabled ? 'Another Git operation is running' : label}
       style={{
         background: '#313244',
         border: '1px solid #45475a',
@@ -649,7 +651,8 @@ function SmallButton({ label, onClick }: { label: string; onClick: () => void })
         color: '#cdd6f4',
         fontSize: 11,
         padding: '2px 8px',
-        cursor: 'pointer',
+        cursor: disabled ? 'default' : 'pointer',
+        opacity: disabled ? 0.6 : 1,
         fontFamily: 'inherit',
       }}
       onMouseEnter={(e) => { e.currentTarget.style.background = '#45475a' }}

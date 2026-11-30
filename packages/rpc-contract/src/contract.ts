@@ -146,6 +146,14 @@ export const PackageManagerInstallEvent = z.discriminatedUnion('type', [
   }),
 ])
 
+const CheckoutEvent = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('command'), args: z.array(z.string()) }),
+  z.object({ type: z.literal('output'), stream: z.enum(['stdout', 'stderr']), text: z.string() }),
+  z.object({ type: z.literal('complete'), error: z.string().optional() }),
+])
+export type CheckoutEvent = z.infer<typeof CheckoutEvent>
+export type GitCommandEvent = Exclude<CheckoutEvent, { type: 'complete' }>
+
 export const StageActionKind = z.enum([
   'stage',
   'unstage',
@@ -686,6 +694,10 @@ export const contract = {
       headSha: CommitSha,
       changes: WorktreeChanges,
     })),
+
+  checkout: oc
+    .input(z.object({ repoId: RepoId, ref: z.string() }))
+    .output(eventIterator(CheckoutEvent)),
 
   refAction: oc
     .input(z.object({

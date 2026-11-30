@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type {
+  GitCommandEvent,
   RefSummary,
   HistoryWindowResponse,
   CommitDetailResponse,
@@ -42,6 +43,8 @@ import {
   abortOperation as abortOperationApi,
   continueOperation as continueOperationApi,
   refAction,
+  checkout as checkoutApi,
+  CheckoutResultUnknownError,
   getReflog,
   getWorktreeChanges,
   getWorktreeGraphStates,
@@ -73,6 +76,7 @@ import {
   type OptimisticGraph,
 } from './optimistic-graph'
 import { mergeHistory } from './history-pagination'
+import { appendCheckoutLine, appendCheckoutOutput } from './checkout-output'
 import { recordStorePublication } from './performance-metrics'
 import { deriveGraphModel } from './components/graph-canvas/graph-model'
 import { StableLaneLayout } from './components/graph-canvas/stable-lanes'
@@ -273,6 +277,7 @@ function optimisticHistoryWindow(
 function fetchRefsAndHistory(
   repoId: string,
   normalizeAcrossWorktrees: boolean,
+  afterRows = INITIAL_ROWS,
 ): Promise<[RefSummary[], HistoryWindowResponse]> {
   return Promise.all([
     getRefs(repoId),
@@ -281,31 +286,12 @@ function fetchRefsAndHistory(
       scope: { kind: 'all' },
       anchor: { kind: 'head' },
       beforeRows: 0,
-      afterRows: INITIAL_ROWS,
+      afterRows,
       firstParent: false,
       topoOrder: true,
       normalizeAcrossWorktrees,
     }),
   ])
-}
-
-async function fetchCheckoutState(
-  repoId: string,
-  normalizeAcrossWorktrees: boolean,
-): Promise<[
-  RefSummary[],
-  HistoryWindowResponse,
-  WorktreeChangesResponse,
-  WorktreeSummary[],
-  WorktreeGraphState[] | null,
-]> {
-  const [[refs, history], changes, worktrees, worktreeGraphStates] = await Promise.all([
-    fetchRefsAndHistory(repoId, normalizeAcrossWorktrees),
-    getWorktreeChanges(repoId),
-    getWorktrees(repoId),
-    normalizeAcrossWorktrees ? getWorktreeGraphStates(repoId) : Promise.resolve(null),
-  ])
-  return [refs, history, changes, worktrees, worktreeGraphStates]
 }
 
 function fetchRepositoryState(
@@ -473,6 +459,7 @@ async function openRepoByPathImpl(
     reflogLoading: false,
     pendingMutation: false,
     pendingCheckout: false,
+    checkoutOutput: null,
   })
   try {
     const res = await openRepo({ path })
@@ -1458,6 +1445,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
       commitFileDiffs: {},
       pendingMutation: false,
       pendingCheckout: false,
+      checkoutOutput: null,
       reflog: null,
       reflogLoading: false,
       reflogMaxCount: REFLOG_PAGE_SIZE,
@@ -1730,6 +1718,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
   },
 
   performRefAction: async (action, refName, sha, force) => {
+    if (action === 'checkout') return get().checkoutSha(sha, { refName })
     const { repoPath } = get()
     let repoId = get().repoId as string
     if (!repoId || !repoPath) return
@@ -1741,32 +1730,13 @@ export const useAppStore = create<AppState>((baseSet, get) => {
     const snapshot = captureSnapshot(get())
     const rows = snapshot.historyWindow?.rows ?? []
 
-    // Predict the layout for the actions that change it so the graph animates
-    // on click. Checkout only shifts the center lane; move/reset relocate a
-    // ref label (and HEAD, if it's the current branch).
-    let predicted: OptimisticGraph | null = null
-    if (action === 'checkout') {
-      predicted = predictCheckout(rows, snapshot.refs, refName, sha)
-    } else if (action === 'move' || action === 'reset') {
-      predicted = predictMoveRef(rows, snapshot.refs, refName, sha)
-    }
-
-    const predictedCheckoutBranch = action === 'checkout'
-      ? predicted?.refs.find((ref) => ref.kind === 'head' && ref.isCurrent)?.shortName ?? null
+    const predicted = action === 'move' || action === 'reset'
+      ? predictMoveRef(rows, snapshot.refs, refName, sha)
       : null
-    const predictedWorktreeChanges = action === 'checkout' && snapshot.worktreeChanges
-      ? predictWorktreeAfterCheckout(snapshot.worktreeChanges, sha, predictedCheckoutBranch)
-      : snapshot.worktreeChanges
 
     if (predicted) {
       set({
         pendingMutation: true,
-        ...(action === 'checkout'
-          ? {
-              pendingCheckout: true,
-              worktreeChanges: predictedWorktreeChanges,
-            }
-          : {}),
         refs: predicted.refs,
         historyWindow: optimisticHistoryWindow(snapshot.historyWindow, predicted.rows),
         mergePreview: null,
@@ -1783,15 +1753,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
           : { selectedRefName: null }),
       })
     } else {
-      set({
-        pendingMutation: true,
-        ...(action === 'checkout'
-          ? {
-              pendingCheckout: true,
-              worktreeChanges: predictedWorktreeChanges,
-            }
-          : {}),
-      })
+      set({ pendingMutation: true })
     }
 
     try {
@@ -1799,11 +1761,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
         try {
           await refAction(repoId, action, refName, sha, force, remote)
         } catch (err) {
-          // Most ref actions are safe to retry after the connection dropped.
-          // Checkout may be between its temporary stash and restore phases,
-          // so retrying could strand that stash; reconcile filesystem state
-          // in the outer catch instead.
-          if (action !== 'checkout' && (isSessionError(err) || isConnectionLostError(err))) {
+          if (isSessionError(err) || isConnectionLostError(err)) {
             const res = await openRepo({ path: repoPath })
             repoId = res.repoId
             set({ repoId, githubUrl: res.githubUrl, totalCommitCount: res.totalCommitCount })
@@ -1814,101 +1772,8 @@ export const useAppStore = create<AppState>((baseSet, get) => {
         }
       })(), MUTATION_TIMEOUT_MS)
     } catch (err) {
-      if (action === 'checkout') {
-        try {
-          // Checkout can succeed before the temporary stash conflicts while
-          // being restored. Reconcile the real branch/worktree instead of
-          // rolling the optimistic graph back to a branch Git already left.
-          if (isSessionError(err) || isConnectionLostError(err)) {
-            const reopened = await openRepo({ path: repoPath })
-            repoId = reopened.repoId
-            set({
-              repoId,
-              githubUrl: reopened.githubUrl,
-              totalCommitCount: reopened.totalCommitCount,
-            })
-          }
-          const [refs, hist, changes, worktrees, stashes, remotes, worktreeGraphStates] = await fetchRepositoryState(
-            repoId,
-            get().normalizeAcrossWorktrees,
-          )
-          const previousCurrent = snapshot.refs.find((ref) => ref.kind === 'head' && ref.isCurrent)
-          const current = refs.find((ref) => ref.kind === 'head' && ref.isCurrent)
-          const moved = current?.shortName !== previousCurrent?.shortName
-            || current?.targetSha !== previousCurrent?.targetSha
-          const currentSha = current?.targetSha ?? changes.headSha
-
-          set((s) => ({
-            ...(moved
-              ? {
-                  selectedSha: currentSha,
-                  selectedRefName: null,
-                  scrollToSha: currentSha,
-                  scrollToKey: s.scrollToKey + 1,
-                  commitDetail: null,
-                  commitDiff: null,
-                  commitPRs: [],
-                  commitFileDiffs: {},
-                  mergePreview: null,
-                }
-              : snapshot),
-            pendingMutation: false,
-            pendingCheckout: false,
-            refs,
-            remotes,
-            stashes,
-            worktrees,
-            worktreeGraphStates,
-            historyWindow: hist,
-            totalCommitCount: Math.max(s.totalCommitCount, hist.rows.length),
-            worktreeChanges: changes,
-            worktreeFileDiffs: {},
-            worktreeSelected: worktreeFileCount(changes) > 0
-              ? moved || s.worktreeSelected
-              : false,
-          }))
-          if (moved) loadSelectedCommitExtras(repoId, currentSha)
-        } catch {
-          set({ ...snapshot, pendingMutation: false, pendingCheckout: false })
-        }
-      } else {
-        set({ ...snapshot, pendingMutation: false })
-      }
+      set({ ...snapshot, pendingMutation: false })
       throw err
-    }
-
-    // Checkout completion used to publish refs/history, worktree changes, and
-    // worktree metadata as three independent async updates. Await them together
-    // and publish one authoritative snapshot so React only reconciles the graph
-    // once while its optimistic animation is still running.
-    if (action === 'checkout') {
-      const [refs, hist, changes, worktrees, worktreeGraphStates] = await fetchCheckoutState(
-        repoId,
-        get().normalizeAcrossWorktrees,
-      )
-      set((s) => ({
-        pendingMutation: false,
-        pendingCheckout: false,
-        graphAnimationSuppressToken: predicted
-          ? s.graphAnimationSuppressToken + 1
-          : s.graphAnimationSuppressToken,
-        refs,
-        historyWindow: hist,
-        totalCommitCount: Math.max(s.totalCommitCount, hist.rows.length),
-        worktreeChanges: changes,
-        worktreeFileDiffs: {},
-        worktreeSelected: conflictedFileCount(changes) > 0
-          ? true
-          : worktreeFileCount(changes) > 0
-            ? s.worktreeSelected
-            : false,
-        worktrees,
-        worktreeGraphStates,
-        selectedRefName: null,
-        mergePreview: null,
-      }))
-      if (get().viewMode === 'reflog') void get().loadReflog()
-      return
     }
 
     // Reconcile against the authoritative reload. Suppress the relayout
@@ -2401,82 +2266,137 @@ export const useAppStore = create<AppState>((baseSet, get) => {
     }
   },
 
-  checkoutSha: async (sha) => {
-    const { repoPath } = get()
-    let repoId = get().repoId as string
-    if (!repoId || !repoPath) return
-    if (get().pendingMutation) return
+  dismissCheckoutOutput: () => set({ checkoutOutput: null }),
 
+  checkoutSha: async (sha, { refName, anchor } = {}) => {
+    const { repoPath, pendingMutation } = get()
+    let repoId = get().repoId
+    if (!repoId || !repoPath) throw new Error('Open a repository to check out a commit.')
+    if (pendingMutation) throw new Error('Another Git operation is running.')
+
+    const openRequest = repoOpenRequestId
+    const sameRepo = () => repoOpenRequestId === openRequest && get().repoId === repoId
+    const target = refName ?? sha
     const snapshot = captureSnapshot(get())
-    // Detached checkout of a bare commit: no branch becomes current.
-    const predicted = predictCheckout(snapshot.historyWindow?.rows ?? [], snapshot.refs, null, sha)
-    const predictedWorktreeChanges = snapshot.worktreeChanges
-      ? predictWorktreeAfterCheckout(snapshot.worktreeChanges, sha, null)
-      : null
-    if (predicted) {
-      set({
-        pendingMutation: true,
-        pendingCheckout: true,
+    const rows = snapshot.historyWindow?.rows ?? []
+    const predicted = predictCheckout(rows, snapshot.refs, refName ?? null, sha)
+    const branch = predicted?.refs.find((ref) => ref.kind === 'head' && ref.isCurrent)?.shortName ?? null
+    set({
+      pendingMutation: true,
+      pendingCheckout: true,
+      checkoutOutput: { target, anchor, status: 'running', text: '' },
+      worktreeChanges: snapshot.worktreeChanges
+        ? predictWorktreeAfterCheckout(snapshot.worktreeChanges, sha, branch)
+        : null,
+      ...(predicted && {
         refs: predicted.refs,
         historyWindow: optimisticHistoryWindow(snapshot.historyWindow, predicted.rows),
-        worktreeChanges: predictedWorktreeChanges,
         selectedRefName: null,
         mergePreview: null,
-      })
-    } else {
-      set({
-        pendingMutation: true,
-        pendingCheckout: true,
-        worktreeChanges: predictedWorktreeChanges,
-      })
+      }),
+    })
+
+    const onProgress = (event: GitCommandEvent) => {
+      if (!sameRepo()) return
+      set(({ checkoutOutput }) => checkoutOutput ? {
+        checkoutOutput: { ...checkoutOutput, text: appendCheckoutOutput(checkoutOutput.text, event) },
+      } : {})
     }
+    const reopen = async () => {
+      const reopened = await withTimeout(openRepo({ path: repoPath }), MUTATION_TIMEOUT_MS)
+      if (!sameRepo()) return
+      repoId = reopened.repoId
+      set({ repoId, githubUrl: reopened.githubUrl, totalCommitCount: reopened.totalCommitCount })
+    }
+
+    let failure: Error | undefined
+    try {
+      try {
+        await checkoutApi(repoId, target, onProgress)
+      } catch (err) {
+        // Only a missing session at admission proves that Git never started.
+        if (!(err instanceof Error && 'code' in err && err.code === 'NOT_FOUND' && isSessionError(err))) throw err
+        await reopen()
+        if (!sameRepo()) return
+        await checkoutApi(repoId, target, onProgress)
+      }
+    } catch (err) {
+      failure = err instanceof Error ? err : new Error(String(err))
+    }
+    if (!sameRepo()) return
+
+    const failedStatus = failure instanceof CheckoutResultUnknownError ? 'unconfirmed' : 'failed'
+    set(({ checkoutOutput }) => checkoutOutput ? {
+      checkoutOutput: {
+        ...checkoutOutput,
+        status: failure ? failedStatus : 'refreshing',
+        text: failure ? appendCheckoutLine(checkoutOutput.text, failure.message) : checkoutOutput.text,
+      },
+    } : {})
 
     try {
-      await withTimeout((async () => {
-        try {
-          await refAction(repoId, 'checkout', sha, sha)
-        } catch (err) {
-          if (isSessionError(err)) {
-            const res = await openRepo({ path: repoPath })
-            repoId = res.repoId
-            set({ repoId })
-            await refAction(repoId, 'checkout', sha, sha)
-          } else {
-            throw err
-          }
-        }
-      })(), MUTATION_TIMEOUT_MS)
+      // Even a failed stash pop may leave HEAD on the new branch. Read the
+      // actual worktree, keeping deep history and the user's scroll position.
+      if (failure instanceof CheckoutResultUnknownError) await reopen()
+      if (!sameRepo()) return
+      const normalize = get().normalizeAcrossWorktrees
+      const [[refs, hist], changes, worktrees, worktreeGraphStates, stashes] = await withTimeout(Promise.all([
+        fetchRefsAndHistory(repoId, normalize, Math.max(INITIAL_ROWS, rows.length)),
+        getWorktreeChanges(repoId),
+        getWorktrees(repoId),
+        normalize ? getWorktreeGraphStates(repoId) : null,
+        failure ? getStashes(repoId) : null,
+      ]), MUTATION_TIMEOUT_MS)
+      if (!sameRepo()) return
+      const previous = snapshot.refs.find((ref) => ref.isCurrent)
+      const current = refs.find((ref) => ref.isCurrent)
+      const previousSha = previous?.targetSha ?? snapshot.worktreeChanges?.headSha
+      const movedAfterFailure = !!failure && (previous?.shortName !== current?.shortName
+        || (previousSha !== undefined && previousSha !== changes.headSha))
+      set((s) => ({
+        ...(failure && !movedAfterFailure ? snapshot : { selectedRefName: null, mergePreview: null }),
+        ...(movedAfterFailure && {
+          selectedSha: changes.headSha,
+          commitDetail: null,
+          commitDiff: null,
+          commitPRs: [],
+          commitFileDiffs: {},
+        }),
+        pendingMutation: false,
+        pendingCheckout: false,
+        checkoutOutput: s.checkoutOutput && { ...s.checkoutOutput, status: failure ? failedStatus : 'succeeded' },
+        graphAnimationSuppressToken: predicted && !failure
+          ? s.graphAnimationSuppressToken + 1
+          : s.graphAnimationSuppressToken,
+        refs,
+        worktrees,
+        worktreeGraphStates,
+        ...(stashes && { stashes }),
+        historyWindow: hist,
+        totalCommitCount: Math.max(s.totalCommitCount, hist.rows.length),
+        worktreeChanges: changes,
+        worktreeFileDiffs: {},
+        worktreeSelected: conflictedFileCount(changes) > 0
+          || (worktreeFileCount(changes) > 0 && (movedAfterFailure || s.worktreeSelected)),
+      }))
+      if (movedAfterFailure) loadSelectedCommitExtras(repoId, changes.headSha)
+      if (get().viewMode === 'reflog') void get().loadReflog()
     } catch (err) {
-      set({ ...snapshot, pendingMutation: false, pendingCheckout: false })
-      throw err
+      if (!sameRepo()) return
+      const message = `Could not refresh the graph: ${err instanceof Error ? err.message : String(err)}`
+      set(({ checkoutOutput }) => ({
+        ...(failure && snapshot),
+        pendingMutation: false,
+        pendingCheckout: false,
+        checkoutOutput: checkoutOutput && {
+          ...checkoutOutput,
+          status: failure ? failedStatus : 'refresh-failed',
+          text: appendCheckoutLine(checkoutOutput.text, message),
+        },
+      }))
+      if (!failure) throw new Error(message)
     }
-
-    const [refs, hist, changes, worktrees, worktreeGraphStates] = await fetchCheckoutState(
-      repoId,
-      get().normalizeAcrossWorktrees,
-    )
-    set((s) => ({
-      pendingMutation: false,
-      pendingCheckout: false,
-      graphAnimationSuppressToken: predicted
-        ? s.graphAnimationSuppressToken + 1
-        : s.graphAnimationSuppressToken,
-      refs,
-      historyWindow: hist,
-      totalCommitCount: Math.max(s.totalCommitCount, hist.rows.length),
-      worktreeChanges: changes,
-      worktreeFileDiffs: {},
-      worktreeSelected: conflictedFileCount(changes) > 0
-        ? true
-        : worktreeFileCount(changes) > 0
-          ? s.worktreeSelected
-          : false,
-      worktrees,
-      worktreeGraphStates,
-      selectedRefName: null,
-      mergePreview: null,
-    }))
-    if (get().viewMode === 'reflog') void get().loadReflog()
+    if (failure) throw failure
   },
   }
 })

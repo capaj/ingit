@@ -14,11 +14,19 @@ export function requireReadableStream(
 
 export async function readStreamText(
   stream: ReadableStream<Uint8Array<ArrayBuffer>> | number | null | undefined,
+  onText?: (text: string) => void,
 ): Promise<string> {
   if (!stream || typeof stream === 'number') {
     return ''
   }
-  return new Response(stream).text()
+  if (!onText) return new Response(stream).text()
+
+  const chunks: string[] = []
+  for await (const text of stream.pipeThrough(new TextDecoderStream())) {
+    chunks.push(text)
+    onText(text)
+  }
+  return chunks.join('')
 }
 
 export async function readStreamLines(

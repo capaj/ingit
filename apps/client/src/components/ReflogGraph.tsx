@@ -3,6 +3,7 @@ import type { ReflogEntry, ReflogEntryKind } from '@ingit/rpc-contract'
 import { useAppStore } from '../store'
 import { CommitActionButton, RefActionButton } from './graph-canvas/ActionButtons'
 import { NativeConfirmDialog, NativeTextInputDialog } from './NativeDialogs'
+import { CheckoutTerminal, checkoutAt, getCheckoutAnchor } from './CheckoutTerminal'
 
 // ---------------------------------------------------------------------------
 // Layout — mirrors GraphCanvas visuals on a HEAD-movement timeline
@@ -132,7 +133,7 @@ export function ReflogGraph() {
   const selectedSha = useAppStore((state) => state.selectedSha)
   const selectCommit = useAppStore((state) => state.selectCommit)
   const recoverBranch = useAppStore((state) => state.recoverBranch)
-  const checkoutSha = useAppStore((state) => state.checkoutSha)
+  const pendingMutation = useAppStore((state) => state.pendingMutation)
   const performCommitAction = useAppStore((state) => state.performCommitAction)
   const loadMoreReflog = useAppStore((state) => state.loadMoreReflog)
   const showError = useAppStore((state) => state.showError)
@@ -183,14 +184,13 @@ export function ReflogGraph() {
     })
   }
 
-  const handleCheckout = (entry: ReflogEntry) => {
+  const handleCheckout = (entry: ReflogEntry, button: HTMLButtonElement) => {
+    const anchor = getCheckoutAnchor(button)
     setConfirmDialog({
       title: 'Checkout commit',
       message: `Checkout ${entry.sha.slice(0, 8)}? This detaches HEAD at that state.`,
       confirmLabel: 'Checkout',
-      onConfirm: () => {
-        checkoutSha(entry.sha).catch((err) => showError('Checkout failed', err))
-      },
+      onConfirm: () => { void checkoutAt(anchor, entry.sha) },
     })
   }
 
@@ -216,18 +216,13 @@ export function ReflogGraph() {
     void navigator.clipboard?.writeText(entry.sha)
   }
 
-  if (!reflog && reflogLoading) {
-    return (
-      <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#6c7086', fontSize: 13 }}>
-        Reading reflog…
-      </div>
-    )
-  }
-
   if (entries.length === 0) {
     return (
-      <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#45475a', fontSize: 13 }}>
-        No reflog entries — this repository has no recorded HEAD movements yet
+      <div style={{ flex: 1, height: '100%', position: 'relative', overflow: 'auto' }}>
+        <CheckoutTerminal view="reflog" />
+        <div style={{ height: '100%', display: 'grid', placeItems: 'center', color: '#6c7086', fontSize: 13 }}>
+          {!reflog && reflogLoading ? 'Reading reflog…' : 'No reflog entries — this repository has no recorded HEAD movements yet'}
+        </div>
       </div>
     )
   }
@@ -285,6 +280,7 @@ export function ReflogGraph() {
         </div>
       )}
 
+      <CheckoutTerminal view="reflog" />
       <div style={{ width: totalWidth, height: totalHeight, position: 'relative' }}>
         <div style={{
           position: 'absolute',
@@ -498,7 +494,9 @@ export function ReflogGraph() {
                     label="Checkout"
                     tone="warning"
                     size="compact"
-                    onClick={() => handleCheckout(entry)}
+                    disabled={pendingMutation}
+                    title={pendingMutation ? 'Another Git operation is running' : undefined}
+                    onClick={(event) => handleCheckout(entry, event.currentTarget)}
                   />
                   <RefActionButton
                     label="Cherry-pick"

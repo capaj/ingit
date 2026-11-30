@@ -1,10 +1,10 @@
 import assert from 'node:assert'
-import { implement, ORPCError } from '@orpc/server'
+import { implement, ORPCError, streamToEventIterator } from '@orpc/server'
 import {
   GitCommandError,
   isNonFastForwardPushRejection,
 } from '@ingit/git-core'
-import { contract } from '@ingit/rpc-contract'
+import { contract, type CheckoutEvent } from '@ingit/rpc-contract'
 import { SessionManager } from './session-manager.js'
 import { handleHistoryQuery } from './history-handler.js'
 import { getMergePreview } from './merge-handler.js'
@@ -383,6 +383,31 @@ export const router = os.router({
     const session = getSession(input.repoId)
     const result = await session.continueOperation(input.operation).catch(rethrowWithDetail)
     return { ok: true, ...result }
+  }),
+
+  checkout: os.checkout.handler(({ input }) => {
+    const session = sessionManager.getSession(input.repoId)
+    if (!session) throw new ORPCError('NOT_FOUND', { message: `No session found for repoId: ${input.repoId}` })
+    let listening = true
+    return streamToEventIterator(new ReadableStream<CheckoutEvent>({
+      async start(controller) {
+        const emit = (event: CheckoutEvent) => {
+          if (listening) controller.enqueue(event)
+        }
+        try {
+          await session.checkout(input.ref, emit)
+          emit({ type: 'complete' })
+        } catch (error) {
+          emit({ type: 'complete', error: error instanceof Error ? error.message : String(error) })
+        } finally {
+          if (listening) controller.close()
+        }
+      },
+      cancel() {
+        // A disconnected viewer must not interrupt Git while it restores a stash.
+        listening = false
+      },
+    }))
   }),
 
   refAction: os.refAction.handler(async ({ input }) => {

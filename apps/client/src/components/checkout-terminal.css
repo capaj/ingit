@@ -1,0 +1,67 @@
+.checkout-origin {
+  position: relative;
+  width: 1px;
+  height: 0;
+  z-index: 50;
+  transform-origin: top left;
+  pointer-events: none;
+}
+
+.checkout-terminal {
+  position: absolute;
+  transform-origin: top left;
+  pointer-events: auto;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid #45475a;
+  border-radius: 7px;
+  background: #11111b;
+  color: #cdd6f4;
+  box-shadow: 0 6px 20px #0006;
+  font: 12px/1.45 ui-monospace, monospace;
+}
+
+.checkout-terminal header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 10px;
+  border-bottom: 1px solid #313244;
+  background: #181825;
+}
+
+.checkout-terminal strong {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.checkout-prompt, .checkout-status { color: #89b4fa; }
+.checkout-status { font: 600 11px system-ui, sans-serif; }
+.checkout-terminal[data-status="succeeded"] .checkout-status { color: #a6e3a1; }
+.checkout-terminal[data-status="failed"] .checkout-status { color: #f38ba8; }
+.checkout-terminal[data-status="refresh-failed"] .checkout-status,
+.checkout-terminal[data-status="unconfirmed"] .checkout-status { color: #f9e2af; }
+
+.checkout-terminal button {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #bac2de;
+  cursor: pointer;
+  font-size: 16px;
+}
+.checkout-terminal button:hover { background: #313244; }
+
+.checkout-terminal pre {
+  margin: 0;
+  padding: 8px 10px;
+  height: min(10em, 24vh);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}

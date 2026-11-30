@@ -12,6 +12,7 @@ import { ReflogGraph } from './components/ReflogGraph'
 import { PatchGrep } from './components/PatchGrep'
 import { ViewSwitcher } from './components/ViewSwitcher'
 import { CommitDetail } from './components/CommitDetail'
+import { checkoutAt, getCheckoutAnchor } from './components/CheckoutTerminal'
 import { WorkingTreeDetail } from './components/WorkingTreeDetail'
 import { StashDetail } from './components/StashDetail'
 import { ErrorDialog } from './components/ErrorDialog'
@@ -727,8 +728,6 @@ function RepositoryDetailPane() {
     commitAuthorAvatars,
     commitCIStatus,
     githubUrl,
-    checkoutSha,
-    showError,
   } = useAppStore(useShallow((state) => ({
     selectedStashSha: state.selectedStashSha,
     stashes: state.stashes,
@@ -746,8 +745,6 @@ function RepositoryDetailPane() {
     commitAuthorAvatars: state.commitAuthorAvatars,
     commitCIStatus: state.commitCIStatus,
     githubUrl: state.githubUrl,
-    checkoutSha: state.checkoutSha,
-    showError: state.showError,
   })))
 
   const selectedStash = selectedStashSha
@@ -810,13 +807,8 @@ function RepositoryDetailPane() {
       ciRuns={selectedCIRuns}
       githubUrl={githubUrl}
       onNavigate={navigateTo}
-      onCheckout={async (sha) => {
-        try {
-          await checkoutSha(sha)
-        } catch (err) {
-          showError('Checkout failed', err)
-        }
-      }}
+      checkoutDisabled={pendingMutation}
+      onCheckout={(sha, button) => { void checkoutAt(getCheckoutAnchor(button), sha) }}
     />
   )
 }

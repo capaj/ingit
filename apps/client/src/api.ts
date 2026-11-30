@@ -2,6 +2,7 @@ import { createORPCClient } from '@orpc/client'
 import { RPCLink } from '@orpc/client/websocket'
 import type { contract, ContractRouterClient } from '@ingit/rpc-contract'
 import type {
+  GitCommandEvent,
   ExpectedWorktree,
   HistoryQuery,
   InProgressOperationKind,
@@ -49,7 +50,7 @@ export function isConnectionLostError(err: unknown): boolean {
 }
 
 export function openRepo(req: { path: string }) {
-  return ensureClient().openRepo(req)
+  return (ensureClient() as ContractRouterClient<typeof contract>).openRepo(req)
 }
 
 export function getAppSettings() {
@@ -253,6 +254,44 @@ export function abortOperation(repoId: string, operation: InProgressOperationKin
 
 export function continueOperation(repoId: string, operation: InProgressOperationKind) {
   return ensureClient().continueOperation({ repoId, operation })
+}
+
+export class CheckoutResultUnknownError extends Error {}
+
+export async function checkout(
+  repoId: string,
+  ref: string,
+  onProgress: (event: GitCommandEvent) => void,
+): Promise<void> {
+  // Give each Git process its server-side 30s timeout and allow time for its
+  // result to arrive. Active output keeps a multi-command checkout alive.
+  const controller = new AbortController()
+  const idleTimeout = () => setTimeout(() => controller.abort(), 40_000)
+  let timer = idleTimeout()
+  let receivedResult = false
+  try {
+    const rpc = ensureClient() as ContractRouterClient<typeof contract>
+    const events = await rpc.checkout({ repoId, ref }, { signal: controller.signal })
+    for await (const event of events) {
+      if (event.type === 'complete') {
+        receivedResult = true
+        if (event.error !== undefined) throw new Error(event.error)
+        return
+      }
+      clearTimeout(timer)
+      timer = idleTimeout()
+      onProgress(event)
+    }
+    throw new CheckoutResultUnknownError('The output stream ended before Git reported a checkout result.')
+  } catch (error) {
+    if (controller.signal.aborted) throw new CheckoutResultUnknownError('Timed out waiting for Git to report the checkout result.')
+    if (!receivedResult && isConnectionLostError(error)) {
+      throw new CheckoutResultUnknownError('The connection closed before Git reported a checkout result.')
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export function refAction(
