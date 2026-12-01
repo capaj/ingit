@@ -61,6 +61,7 @@ jobs:
         working-directory: packages/git-core
         run: |
           set -euo pipefail
+          zig test native/ziggit.zig -lc
           for id in ${{ matrix.targets }}; do
             case "$id" in
               linux-x64)    triple=x86_64-linux-gnu;  ext=so;;
