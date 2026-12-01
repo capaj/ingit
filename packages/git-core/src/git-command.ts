@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { GitCommandEvent } from '@ingit/rpc-contract'
 import { createAbortError, readStreamText } from './bun-process.js'
 
@@ -44,6 +45,13 @@ export interface GitRunOptions {
   env?: Record<string, string>
 }
 
+// Each observer belongs to one RPC, including its nested and parallel Git calls.
+const commandProgress = new AsyncLocalStorage<(event: GitCommandEvent) => void>()
+
+export function withGitProgress<T>(emit: (event: GitCommandEvent) => void, run: () => T): T {
+  return commandProgress.run(emit, run)
+}
+
 export function runGit(
   args: string[],
   cwd: string,
@@ -57,12 +65,16 @@ async function runGitWithBun(
   cwd: string,
   opts: GitRunOptions,
 ): Promise<GitRunResult> {
-  const { timeout = 30000, signal, onProgress } = opts
+  const { timeout = 30000, signal, onProgress = commandProgress.getStore() } = opts
 
   if (signal?.aborted) {
     throw createAbortError()
   }
 
+  // Git normally suppresses transfer progress when stderr is a pipe.
+  if (onProgress && (args[0] === 'fetch' || args[0] === 'push') && !args.includes('--progress')) {
+    args = [args[0], '--progress', ...args.slice(1)]
+  }
   onProgress?.({ type: 'command', args })
   const proc = Bun.spawn(['git', ...args], {
     cwd,

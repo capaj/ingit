@@ -1,9 +1,10 @@
 import { useMemo, useState, useEffect } from 'react'
 import type { ReflogEntry, ReflogEntryKind } from '@ingit/rpc-contract'
-import { useAppStore } from '../store'
+import type { ActionAnchor } from '../action-output'
+import { reportActionError, useAppStore } from '../store'
 import { CommitActionButton, RefActionButton } from './graph-canvas/ActionButtons'
 import { NativeConfirmDialog, NativeTextInputDialog } from './NativeDialogs'
-import { CheckoutTerminal, checkoutAt, getCheckoutAnchor } from './CheckoutTerminal'
+import { ActionTerminal, checkoutAt, getActionAnchor } from './ActionTerminal'
 
 // ---------------------------------------------------------------------------
 // Layout — mirrors GraphCanvas visuals on a HEAD-movement timeline
@@ -58,6 +59,7 @@ const KIND_EXPLANATIONS: Partial<Record<ReflogEntryKind, string>> = {
 }
 
 interface RecoverDialogState {
+  anchor?: ActionAnchor
   entry: ReflogEntry
   defaultName: string
 }
@@ -136,7 +138,6 @@ export function ReflogGraph() {
   const pendingMutation = useAppStore((state) => state.pendingMutation)
   const performCommitAction = useAppStore((state) => state.performCommitAction)
   const loadMoreReflog = useAppStore((state) => state.loadMoreReflog)
-  const showError = useAppStore((state) => state.showError)
 
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null)
   const [recoverDialog, setRecoverDialog] = useState<RecoverDialogState | null>(null)
@@ -177,15 +178,15 @@ export function ReflogGraph() {
     })
   }, [entries])
 
-  const handleRecover = (entry: ReflogEntry) => {
+  const handleRecover = (entry: ReflogEntry, anchor?: ActionAnchor) => {
     setRecoverDialog({
-      entry,
+      entry, anchor,
       defaultName: `recovered-${entry.sha.slice(0, 7)}`,
     })
   }
 
   const handleCheckout = (entry: ReflogEntry, button: HTMLButtonElement) => {
-    const anchor = getCheckoutAnchor(button)
+    const anchor = getActionAnchor(button)
     setConfirmDialog({
       title: 'Checkout commit',
       message: `Checkout ${entry.sha.slice(0, 8)}? This detaches HEAD at that state.`,
@@ -194,22 +195,22 @@ export function ReflogGraph() {
     })
   }
 
-  const handleCherryPick = (entry: ReflogEntry) => {
+  const handleCherryPick = (entry: ReflogEntry, anchor?: ActionAnchor) => {
     setConfirmDialog({
       title: 'Cherry pick commit',
       message: `Cherry-pick ${entry.sha.slice(0, 8)} onto the current branch?`,
       confirmLabel: 'Cherry pick',
       onConfirm: () => {
-        performCommitAction('cherry-pick', entry.sha).catch((err) => showError('Cherry-pick failed', err))
+        performCommitAction('cherry-pick', entry.sha, undefined, anchor).catch((err) => reportActionError(anchor, 'Cherry-pick failed', err))
       },
     })
   }
 
   const submitRecoverBranch = (branchName: string) => {
     if (!recoverDialog) return
-    const { entry } = recoverDialog
+    const { entry, anchor } = recoverDialog
     setRecoverDialog(null)
-    recoverBranch(branchName, entry.sha).catch((err) => showError('Recover failed', err))
+    recoverBranch(branchName, entry.sha, anchor).catch((err) => reportActionError(anchor, 'Recover failed', err))
   }
 
   const handleCopySha = (entry: ReflogEntry) => {
@@ -219,7 +220,7 @@ export function ReflogGraph() {
   if (entries.length === 0) {
     return (
       <div style={{ flex: 1, height: '100%', position: 'relative', overflow: 'auto' }}>
-        <CheckoutTerminal view="reflog" />
+        <ActionTerminal view="reflog" />
         <div style={{ height: '100%', display: 'grid', placeItems: 'center', color: '#6c7086', fontSize: 13 }}>
           {!reflog && reflogLoading ? 'Reading reflog…' : 'No reflog entries — this repository has no recorded HEAD movements yet'}
         </div>
@@ -280,7 +281,7 @@ export function ReflogGraph() {
         </div>
       )}
 
-      <CheckoutTerminal view="reflog" />
+      <ActionTerminal view="reflog" />
       <div style={{ width: totalWidth, height: totalHeight, position: 'relative' }}>
         <div style={{
           position: 'absolute',
@@ -480,14 +481,16 @@ export function ReflogGraph() {
                     <CommitActionButton
                       label="Recover branch"
                       tone="success"
-                      onClick={() => handleRecover(entry)}
+                      disabled={pendingMutation}
+                      onClick={(event) => handleRecover(entry, getActionAnchor(event.currentTarget))}
                     />
                   ) : (
                     <RefActionButton
                       label="Branch here"
                       tone="neutral"
                       size="compact"
-                      onClick={() => handleRecover(entry)}
+                      disabled={pendingMutation}
+                      onClick={(event) => handleRecover(entry, getActionAnchor(event.currentTarget))}
                     />
                   )}
                   <RefActionButton
@@ -502,7 +505,8 @@ export function ReflogGraph() {
                     label="Cherry-pick"
                     tone="neutral"
                     size="compact"
-                    onClick={() => handleCherryPick(entry)}
+                    disabled={pendingMutation}
+                    onClick={(event) => handleCherryPick(entry, getActionAnchor(event.currentTarget))}
                   />
                   <RefActionButton
                     label="Copy sha"

@@ -220,12 +220,14 @@ export function CommitActionButton({
   label,
   onClick,
   tone,
+  disabled = false,
   onMouseEnter,
   onMouseLeave,
 }: {
   label: string
-  onClick: () => void
+  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void
   tone: 'success' | 'warning' | 'uncommit' | 'merge' | 'squash'
+  disabled?: boolean
   onMouseEnter?: (
     event:
       | React.PointerEvent<HTMLButtonElement>
@@ -273,9 +275,11 @@ export function CommitActionButton({
 
   return (
     <button
+      disabled={disabled}
+      title={disabled ? 'Another Git operation is running' : undefined}
       onClick={(e) => {
         e.stopPropagation()
-        onClick()
+        onClick(e)
       }}
       style={{
         display: 'inline-flex',
@@ -290,7 +294,8 @@ export function CommitActionButton({
         color,
         fontSize: 10,
         fontWeight: 700,
-        cursor: 'pointer',
+        cursor: disabled ? 'default' : 'pointer',
+        opacity: disabled ? 0.62 : 1,
         fontFamily: 'inherit',
         whiteSpace: 'nowrap',
         position: 'relative',
@@ -299,9 +304,9 @@ export function CommitActionButton({
         gap: 6,
         lineHeight: 1,
       }}
-      onMouseEnter={(e) => { e.currentTarget.style.background = hover }}
+      onMouseEnter={(e) => { if (!disabled) e.currentTarget.style.background = hover }}
       onMouseLeave={(e) => { e.currentTarget.style.background = background }}
-      onPointerEnter={onMouseEnter}
+      onPointerEnter={disabled ? undefined : onMouseEnter}
       onPointerLeave={onMouseLeave}
       onFocus={onMouseEnter}
       onBlur={onMouseLeave}

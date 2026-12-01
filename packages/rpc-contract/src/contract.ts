@@ -146,13 +146,37 @@ export const PackageManagerInstallEvent = z.discriminatedUnion('type', [
   }),
 ])
 
-const CheckoutEvent = z.discriminatedUnion('type', [
+const GitCommandEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('command'), args: z.array(z.string()) }),
   z.object({ type: z.literal('output'), stream: z.enum(['stdout', 'stderr']), text: z.string() }),
+])
+export type GitCommandEvent = z.infer<typeof GitCommandEvent>
+
+const CheckoutEvent = z.union([
+  GitCommandEvent,
   z.object({ type: z.literal('complete'), error: z.string().optional() }),
 ])
 export type CheckoutEvent = z.infer<typeof CheckoutEvent>
-export type GitCommandEvent = Exclude<CheckoutEvent, { type: 'complete' }>
+
+const GitActionFailure = z.object({
+  type: z.literal('failure'),
+  message: z.string(),
+  code: z.string().optional(),
+  data: z.unknown().optional(),
+})
+export type GitActionFailure = z.infer<typeof GitActionFailure>
+
+function gitAction<Input extends z.ZodType, Result extends z.ZodType>(input: Input, result: Result) {
+  const procedure = oc.input(input)
+  return {
+    plain: procedure.output(result),
+    streamed: procedure.output(eventIterator(z.union([
+      GitCommandEvent,
+      GitActionFailure,
+      z.object({ type: z.literal('complete'), result }),
+    ]))),
+  }
+}
 
 export const StageActionKind = z.enum([
   'stage',
@@ -251,7 +275,47 @@ export const FocusCapabilities = z.object({
 // Contract
 // ---------------------------------------------------------------------------
 
+const RefTarget = z.object({ repoId: RepoId, refName: z.string() })
+const HistoryActionResult = z.object({ ok: z.boolean(), message: z.string(), headSha: CommitSha })
+const gitActions = {
+  refAction: gitAction(
+    z.object({
+      repoId: RepoId,
+      action: RefActionKind,
+      refName: z.string(),
+      sha: CommitSha,
+      // For `push`: force-push (--force-with-lease). Needed after a rebase, when
+      // the branch diverged from its upstream and a normal push is rejected.
+      force: z.boolean().optional(),
+      // For `push` and `fetch`: the remote selected in the client.
+      remote: z.string().optional(),
+    }),
+    z.object({
+      ok: z.boolean(),
+      message: z.string(),
+    }),
+  ),
+  commitAction: gitAction(
+    z.object({
+      repoId: RepoId,
+      sha: CommitSha,
+      action: CommitActionKind,
+      message: z.string().optional(),
+    }),
+    HistoryActionResult,
+  ),
+  mergeRef: gitAction(RefTarget, HistoryActionResult),
+  rebaseRef: gitAction(RefTarget, HistoryActionResult),
+}
+
 export const contract = {
+  graphAction: {
+    refAction: gitActions.refAction.streamed,
+    commitAction: gitActions.commitAction.streamed,
+    mergeRef: gitActions.mergeRef.streamed,
+    rebaseRef: gitActions.rebaseRef.streamed,
+  },
+
   getAppSettings: oc.input(z.object({})).output(AppSettings),
   setAutoUpdate: oc.input(z.object({ autoUpdate: z.boolean() })).output(AppSettings),
   setCommitMessageAgent: oc.input(z.object({ commitMessageAgent: AgentName })).output(AppSettings),
@@ -621,18 +685,7 @@ export const contract = {
       })),
     }))),
 
-  commitAction: oc
-    .input(z.object({
-      repoId: RepoId,
-      sha: CommitSha,
-      action: CommitActionKind,
-      message: z.string().optional(),
-    }))
-    .output(z.object({
-      ok: z.boolean(),
-      message: z.string(),
-      headSha: CommitSha,
-    })),
+  commitAction: gitActions.commitAction.plain,
 
   getMergePreview: oc
     .input(z.object({
@@ -649,27 +702,9 @@ export const contract = {
       requiresFetch: z.boolean(),
     })),
 
-  mergeRef: oc
-    .input(z.object({
-      repoId: RepoId,
-      refName: z.string(),
-    }))
-    .output(z.object({
-      ok: z.boolean(),
-      message: z.string(),
-      headSha: CommitSha,
-    })),
+  mergeRef: gitActions.mergeRef.plain,
 
-  rebaseRef: oc
-    .input(z.object({
-      repoId: RepoId,
-      refName: z.string(),
-    }))
-    .output(z.object({
-      ok: z.boolean(),
-      message: z.string(),
-      headSha: CommitSha,
-    })),
+  rebaseRef: gitActions.rebaseRef.plain,
 
   abortOperation: oc
     .input(z.object({
@@ -699,22 +734,7 @@ export const contract = {
     .input(z.object({ repoId: RepoId, ref: z.string() }))
     .output(eventIterator(CheckoutEvent)),
 
-  refAction: oc
-    .input(z.object({
-      repoId: RepoId,
-      action: RefActionKind,
-      refName: z.string(),
-      sha: CommitSha,
-      // For `push`: force-push (--force-with-lease). Needed after a rebase, when
-      // the branch diverged from its upstream and a normal push is rejected.
-      force: z.boolean().optional(),
-      // For `push` and `fetch`: the remote selected in the client.
-      remote: z.string().optional(),
-    }))
-    .output(z.object({
-      ok: z.boolean(),
-      message: z.string(),
-    })),
+  refAction: gitActions.refAction.plain,
 
   getReflog: oc
     .input(z.object({

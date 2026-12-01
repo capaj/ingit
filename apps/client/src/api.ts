@@ -1,8 +1,9 @@
-import { createORPCClient } from '@orpc/client'
+import { createORPCClient, ORPCError } from '@orpc/client'
 import { RPCLink } from '@orpc/client/websocket'
 import type { contract, ContractRouterClient } from '@ingit/rpc-contract'
 import type {
   GitCommandEvent,
+  GitActionFailure,
   ExpectedWorktree,
   HistoryQuery,
   InProgressOperationKind,
@@ -232,20 +233,27 @@ export function commitAction(
   action: 'cherry-pick' | 'revert' | 'uncommit' | 'squash',
   sha: string,
   message?: string,
+  onProgress?: GitProgress,
 ) {
-  return ensureClient().commitAction({ repoId, action, sha, message })
+  const input = { repoId, action, sha, message }
+  if (!onProgress) return (ensureClient() as Rpc).commitAction(input)
+  return runGitAction((rpc, options) => rpc.commitAction(input, options), onProgress)
 }
 
 export function getMergePreview(repoId: string, refName: string) {
   return ensureClient().getMergePreview({ repoId, refName })
 }
 
-export function mergeRef(repoId: string, refName: string) {
-  return ensureClient().mergeRef({ repoId, refName })
+export function mergeRef(repoId: string, refName: string, onProgress?: GitProgress) {
+  const input = { repoId, refName }
+  if (!onProgress) return (ensureClient() as Rpc).mergeRef(input)
+  return runGitAction((rpc, options) => rpc.mergeRef(input, options), onProgress)
 }
 
-export function rebaseRef(repoId: string, refName: string) {
-  return ensureClient().rebaseRef({ repoId, refName })
+export function rebaseRef(repoId: string, refName: string, onProgress?: GitProgress) {
+  const input = { repoId, refName }
+  if (!onProgress) return (ensureClient() as Rpc).rebaseRef(input)
+  return runGitAction((rpc, options) => rpc.rebaseRef(input, options), onProgress)
 }
 
 export function abortOperation(repoId: string, operation: InProgressOperationKind) {
@@ -256,42 +264,56 @@ export function continueOperation(repoId: string, operation: InProgressOperation
   return ensureClient().continueOperation({ repoId, operation })
 }
 
-export class CheckoutResultUnknownError extends Error {}
+export type GitProgress = (event: GitCommandEvent) => void
+export class GitResultUnknownError extends Error {}
 
-export async function checkout(
-  repoId: string,
-  ref: string,
-  onProgress: (event: GitCommandEvent) => void,
-): Promise<void> {
-  // Give each Git process its server-side 30s timeout and allow time for its
-  // result to arrive. Active output keeps a multi-command checkout alive.
+type Rpc = ContractRouterClient<typeof contract>
+type GitStream<Complete> = AsyncIterable<GitCommandEvent | GitActionFailure | Complete>
+
+// Watch inactivity rather than total duration. A silent fetch or commit hook
+// gets its full server-side timeout, even if other commands ran before it.
+async function readGitEvents<Complete extends { type: 'complete' }>(
+  open: (rpc: Rpc, options: { signal: AbortSignal }) => Promise<GitStream<Complete>>,
+  onProgress: GitProgress,
+  idleMs = 130_000,
+): Promise<Complete> {
   const controller = new AbortController()
-  const idleTimeout = () => setTimeout(() => controller.abort(), 40_000)
+  const idleTimeout = () => setTimeout(() => controller.abort(), idleMs)
   let timer = idleTimeout()
-  let receivedResult = false
   try {
-    const rpc = ensureClient() as ContractRouterClient<typeof contract>
-    const events = await rpc.checkout({ repoId, ref }, { signal: controller.signal })
+    const events = await open(ensureClient(), { signal: controller.signal })
     for await (const event of events) {
-      if (event.type === 'complete') {
-        receivedResult = true
-        if (event.error !== undefined) throw new Error(event.error)
-        return
+      if (event.type === 'complete') return event
+      if (event.type === 'failure') {
+        throw new ORPCError(event.code ?? 'CONFLICT', { message: event.message, data: event.data })
       }
       clearTimeout(timer)
       timer = idleTimeout()
       onProgress(event)
     }
-    throw new CheckoutResultUnknownError('The output stream ended before Git reported a checkout result.')
+    throw new GitResultUnknownError('The output stream ended before Git reported a result.')
   } catch (error) {
-    if (controller.signal.aborted) throw new CheckoutResultUnknownError('Timed out waiting for Git to report the checkout result.')
-    if (!receivedResult && isConnectionLostError(error)) {
-      throw new CheckoutResultUnknownError('The connection closed before Git reported a checkout result.')
+    if (controller.signal.aborted) throw new GitResultUnknownError('Timed out waiting for Git to report the result.')
+    if (!(error instanceof ORPCError) && isConnectionLostError(error)) {
+      throw new GitResultUnknownError('The connection closed before Git reported a result.')
     }
     throw error
   } finally {
     clearTimeout(timer)
   }
+}
+
+async function runGitAction<Result>(
+  open: (rpc: Rpc['graphAction'], options: { signal: AbortSignal }) => Promise<GitStream<{ type: 'complete'; result: Result }>>,
+  onProgress: GitProgress,
+): Promise<Result> {
+  const event = await readGitEvents((rpc, options) => open(rpc.graphAction, options), onProgress)
+  return event.result
+}
+
+export async function checkout(repoId: string, ref: string, onProgress: GitProgress): Promise<void> {
+  const event = await readGitEvents((rpc, options) => rpc.checkout({ repoId, ref }, options), onProgress, 40_000)
+  if (event.error !== undefined) throw new Error(event.error)
 }
 
 export function refAction(
@@ -301,15 +323,11 @@ export function refAction(
   sha: string,
   force?: boolean,
   remote?: string,
+  onProgress?: GitProgress,
 ) {
-  return ensureClient().refAction({
-    repoId,
-    action,
-    refName,
-    sha,
-    force,
-    remote,
-  })
+  const input = { repoId, action, refName, sha, force, remote }
+  if (!onProgress) return (ensureClient() as Rpc).refAction(input)
+  return runGitAction((rpc, options) => rpc.refAction(input, options), onProgress)
 }
 
 export function getReflog(repoId: string, ref?: string, maxCount?: number) {

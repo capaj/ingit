@@ -12,7 +12,7 @@ import { ReflogGraph } from './components/ReflogGraph'
 import { PatchGrep } from './components/PatchGrep'
 import { ViewSwitcher } from './components/ViewSwitcher'
 import { CommitDetail } from './components/CommitDetail'
-import { checkoutAt, getCheckoutAnchor } from './components/CheckoutTerminal'
+import { checkoutAt, getActionAnchor } from './components/ActionTerminal'
 import { WorkingTreeDetail } from './components/WorkingTreeDetail'
 import { StashDetail } from './components/StashDetail'
 import { ErrorDialog } from './components/ErrorDialog'
@@ -808,7 +808,7 @@ function RepositoryDetailPane() {
       githubUrl={githubUrl}
       onNavigate={navigateTo}
       checkoutDisabled={pendingMutation}
-      onCheckout={(sha, button) => { void checkoutAt(getCheckoutAnchor(button), sha) }}
+      onCheckout={(sha, button) => { void checkoutAt(getActionAnchor(button), sha) }}
     />
   )
 }

@@ -1,10 +1,10 @@
-import assert from 'node:assert'
-import { implement, ORPCError, streamToEventIterator } from '@orpc/server'
+import { call, implement, ORPCError, streamToEventIterator } from '@orpc/server'
 import {
   GitCommandError,
+  withGitProgress,
   isNonFastForwardPushRejection,
 } from '@ingit/git-core'
-import { contract, type CheckoutEvent } from '@ingit/rpc-contract'
+import { contract, type CheckoutEvent, type GitActionFailure, type GitCommandEvent } from '@ingit/rpc-contract'
 import { SessionManager } from './session-manager.js'
 import { handleHistoryQuery } from './history-handler.js'
 import { getMergePreview } from './merge-handler.js'
@@ -27,7 +27,7 @@ const os = implement(contract)
 
 function getSession(repoId: string) {
   const session = sessionManager.getSession(repoId)
-  assert(session, `No session found for repoId: ${repoId}`)
+  if (!session) throw new ORPCError('NOT_FOUND', { message: `No session found for repoId: ${repoId}` })
   return session
 }
 
@@ -44,7 +44,7 @@ function rethrowWithDetail(err: unknown): never {
   throw err
 }
 
-export const router = os.router({
+const procedures = {
   getAppSettings: os.getAppSettings.handler(() => getAppSettings().catch(rethrowWithDetail)),
   setAutoUpdate: os.setAutoUpdate.handler(({ input }) => setAutoUpdate(input.autoUpdate).catch(rethrowWithDetail)),
   setCommitMessageAgent: os.setCommitMessageAgent.handler(({ input }) => setCommitMessageAgent(input.commitMessageAgent).catch(rethrowWithDetail)),
@@ -386,8 +386,7 @@ export const router = os.router({
   }),
 
   checkout: os.checkout.handler(({ input }) => {
-    const session = sessionManager.getSession(input.repoId)
-    if (!session) throw new ORPCError('NOT_FOUND', { message: `No session found for repoId: ${input.repoId}` })
+    const session = getSession(input.repoId)
     let listening = true
     return streamToEventIterator(new ReadableStream<CheckoutEvent>({
       async start(controller) {
@@ -512,6 +511,48 @@ export const router = os.router({
   installWindowCalls: os.installWindowCalls.handler(async () => {
     return installWindowCalls()
   }),
+}
+
+function streamGitAction<Result>(run: () => Promise<Result>) {
+  type Event = GitCommandEvent | GitActionFailure | { type: 'complete'; result: Result }
+  let listening = true
+  return streamToEventIterator(new ReadableStream<Event>({
+    async start(controller) {
+      const emit = (event: Event) => {
+        if (listening) controller.enqueue(event)
+      }
+      try {
+        const result = await withGitProgress(emit, run)
+        emit({ type: 'complete', result })
+      } catch (error) {
+        emit({
+          type: 'failure',
+          message: error instanceof Error ? error.message : String(error),
+          ...(error instanceof ORPCError && { code: error.code, data: error.data }),
+        })
+      } finally {
+        if (listening) controller.close()
+      }
+    },
+    cancel() {
+      // Closing a transcript must let the admitted Git operation finish.
+      listening = false
+    },
+  }))
+}
+
+export const router = os.router({
+  ...procedures,
+  graphAction: {
+    refAction: os.graphAction.refAction.handler(({ input }) =>
+      streamGitAction(() => call(procedures.refAction, input))),
+    commitAction: os.graphAction.commitAction.handler(({ input }) =>
+      streamGitAction(() => call(procedures.commitAction, input))),
+    mergeRef: os.graphAction.mergeRef.handler(({ input }) =>
+      streamGitAction(() => call(procedures.mergeRef, input))),
+    rebaseRef: os.graphAction.rebaseRef.handler(({ input }) =>
+      streamGitAction(() => call(procedures.rebaseRef, input))),
+  },
 })
 
 export type Router = typeof router

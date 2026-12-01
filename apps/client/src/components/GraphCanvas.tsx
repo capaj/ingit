@@ -11,7 +11,7 @@ import type {
   WorktreeSummary,
 } from '@ingit/rpc-contract'
 import { openTerminal } from '../api'
-import { useAppStore } from '../store'
+import { reportActionError, useAppStore } from '../store'
 import { MAX_GRAPH_ZOOM, MIN_GRAPH_ZOOM } from '../store/ui-slice'
 import { shouldApplyCommitScrollRequest, shouldRequestMoreHistory } from '../history-pagination'
 import { isForcePushEligible, isNonFastForwardPushError } from '../ref-actions'
@@ -60,8 +60,8 @@ import {
   type LayoutNode,
 } from './graph-canvas/layout'
 import { NativeConfirmDialog, NativeTextInputDialog } from './NativeDialogs'
-import { CheckoutTerminal, checkoutAt, getCheckoutAnchor } from './CheckoutTerminal'
-import type { CheckoutAnchor } from '../checkout-output'
+import { ActionTerminal, checkoutAt, getActionAnchor } from './ActionTerminal'
+import type { ActionAnchor } from '../action-output'
 
 export { buildLayout } from './graph-canvas/layout'
 
@@ -167,6 +167,7 @@ function samePendingRefAction(a: PendingRefAction | null, b: PendingRefAction) {
 type CreateRefKind = 'branch' | 'tag'
 
 interface CreateRefDialogState {
+  anchor?: ActionAnchor
   kind: CreateRefKind
   targetSha: string
 }
@@ -179,6 +180,7 @@ interface ConfirmDialogState {
 }
 
 interface SquashDialogState {
+  anchor?: ActionAnchor
   oldestSha: string
   count: number
   initialMessage: string
@@ -3889,12 +3891,12 @@ export function GraphCanvas() {
     selectGraphRef(refName)
   }, [selectGraphRef])
 
-  const runRefAction = useCallback((pendingAction: PendingRefAction, anchor?: CheckoutAnchor) => {
+  const runRefAction = useCallback((pendingAction: PendingRefAction, anchor?: ActionAnchor) => {
     setPendingRefAction(pendingAction)
     const { action, refName, sha, force } = pendingAction
     const operation = action === 'checkout'
       ? checkoutAt(anchor, sha, refName)
-      : performRefAction(action, refName, sha, force)
+      : performRefAction(action, refName, sha, force, anchor)
     return operation.finally(() => {
       setPendingRefAction((current) => samePendingRefAction(current, pendingAction) ? null : current)
     })
@@ -3915,7 +3917,7 @@ export function GraphCanvas() {
       sha,
       force: !!refAction.force,
     }
-    const anchor = gitAction === 'checkout' ? getCheckoutAnchor(button) : undefined
+    const anchor = getActionAnchor(button)
     runRefAction(pendingAction, anchor).catch((err) => {
       if (
         refAction.action === 'push'
@@ -3934,16 +3936,16 @@ export function GraphCanvas() {
               force: true,
               refName,
               sha,
-            }).catch((e) => showError('Force push failed', e))
+            }, anchor).catch((e) => reportActionError(anchor, 'Force push failed', e))
           },
         })
       } else {
-        showError(`${refAction.action} failed`, err)
+        reportActionError(anchor, `${refAction.label} failed`, err)
       }
     })
   }, [selectedRefName, selectedRef, runRefAction, showError, pendingMutation])
 
-  const handleMoveRef = useCallback((targetSha: string) => {
+  const handleMoveRef = useCallback((targetSha: string, anchor?: ActionAnchor) => {
     if (!movableRef) return
     if (pendingMutation) return
     const kind = movableRef.kind === 'tag' ? 'tag' : 'branch'
@@ -3956,30 +3958,30 @@ export function GraphCanvas() {
       confirmLabel: 'Move',
       onConfirm: () => {
         setMergePreviewVisible(false)
-        performRefAction('move', movableRef.shortName, targetSha).catch((err) => {
-          showError('Move failed', err)
+        performRefAction('move', movableRef.shortName, targetSha, undefined, anchor).catch((err) => {
+          reportActionError(anchor, 'Move failed', err)
         })
       },
     })
-  }, [movableRef, performRefAction, showError, pendingMutation])
+  }, [movableRef, performRefAction, pendingMutation])
 
-  const handleCreateRef = useCallback((kind: CreateRefKind, targetSha: string) => {
+  const handleCreateRef = useCallback((kind: CreateRefKind, targetSha: string, anchor?: ActionAnchor) => {
     if (pendingMutation) return
     setMergePreviewVisible(false)
     setOpenAddRefSha(null)
     setHoveredAddRefSha(null)
-    setCreateRefDialog({ kind, targetSha })
+    setCreateRefDialog({ kind, targetSha, anchor })
   }, [pendingMutation])
 
   const handleCreateRefSubmit = useCallback((name: string) => {
     if (!createRefDialog) return
 
-    const { kind, targetSha } = createRefDialog
+    const { kind, targetSha, anchor } = createRefDialog
     setCreateRefDialog(null)
-    performRefAction(kind === 'branch' ? 'create' : 'create-tag', name, targetSha).catch((err) => {
-      showError(`Create ${kind} failed`, err)
+    performRefAction(kind === 'branch' ? 'create' : 'create-tag', name, targetSha, undefined, anchor).catch((err) => {
+      reportActionError(anchor, `Create ${kind} failed`, err)
     })
-  }, [createRefDialog, performRefAction, showError])
+  }, [createRefDialog, performRefAction])
 
   const closeCreateRefDialog = useCallback(() => setCreateRefDialog(null), [])
 
@@ -4077,29 +4079,30 @@ export function GraphCanvas() {
     requestAnimationFrame(() => refreshViewport(el, fitZoom))
   }, [mergePreviewGeometry, refreshViewport, setGraphZoom])
 
-  const handleMergeClick = useCallback(() => {
+  const handleMergeClick = useCallback((event: React.MouseEvent<HTMLButtonElement>) => {
     if (!selectedRefName) return
     if (pendingMutation) return
+    const anchor = getActionAnchor(event.currentTarget)
     setMergePreviewVisible(true)
-    takeOverMergeViewport()
-    performMergeRef(selectedRefName).catch((err) => {
-      showError('Merge failed', err)
+    if (!anchor) takeOverMergeViewport()
+    performMergeRef(selectedRefName, anchor).catch((err) => {
+      reportActionError(anchor, 'Merge failed', err)
     })
-  }, [selectedRefName, performMergeRef, takeOverMergeViewport, showError, pendingMutation])
+  }, [selectedRefName, performMergeRef, takeOverMergeViewport, pendingMutation])
 
-  const runRebase = useCallback((targetRefName: string) => {
+  const runRebase = useCallback((targetRefName: string, anchor?: ActionAnchor) => {
     setMergePreviewVisible(false)
     setActionPreview(null)
     setRebaseHoverLock(null)
-    performRebaseRef(targetRefName).catch((err) => {
-      showError('Rebase failed', err)
+    performRebaseRef(targetRefName, anchor).catch((err) => {
+      reportActionError(anchor, 'Rebase failed', err)
     })
-  }, [performRebaseRef, showError])
+  }, [performRebaseRef])
 
-  const handleRebaseClick = useCallback((targetRefName: string) => {
+  const handleRebaseClick = useCallback((targetRefName: string, anchor?: ActionAnchor) => {
     if (!selectedCurrentBranchRef) return
     if (pendingMutation) return
-    runRebase(targetRefName)
+    runRebase(targetRefName, anchor)
   }, [selectedCurrentBranchRef, runRebase, pendingMutation])
 
   // Sticky lane labels: show a branch name when its tip is above the viewport
@@ -4318,15 +4321,15 @@ export function GraphCanvas() {
     return actions
   }, [selectedNode, selectedIsCurrentHead, selectedOnCurrentBranch, histWindow, refs])
 
-  const handleCommitAction = useCallback((action: CommitActionKind) => {
+  const handleCommitAction = useCallback((action: CommitActionKind, anchor?: ActionAnchor) => {
     if (!selectedNode) return
     if (pendingMutation) return
 
     setActionPreview(null)
     setRebaseHoverLock(null)
     if (action === 'cherry-pick') {
-      performCommitAction(action, selectedNode.row.sha).catch((err) => {
-        showError(`${action} failed`, err)
+      performCommitAction(action, selectedNode.row.sha, undefined, anchor).catch((err) => {
+        reportActionError(anchor, `${action} failed`, err)
       })
       return
     }
@@ -4336,6 +4339,7 @@ export function GraphCanvas() {
         : null
       if (!range) return
       setSquashDialog({
+        anchor,
         oldestSha: selectedNode.row.sha,
         count: range.length,
         initialMessage: selectedNode.row.subject,
@@ -4359,27 +4363,27 @@ export function GraphCanvas() {
       message,
       confirmLabel,
       onConfirm: () => {
-        performCommitAction(action, selectedNode.row.sha).catch((err) => {
-          showError(`${action} failed`, err)
+        performCommitAction(action, selectedNode.row.sha, undefined, anchor).catch((err) => {
+          reportActionError(anchor, `${action} failed`, err)
         })
       },
     })
-  }, [selectedNode, performCommitAction, showError, pendingMutation, histWindow, refs])
+  }, [selectedNode, performCommitAction, pendingMutation, histWindow, refs])
 
   const handleSquashSubmit = useCallback((message: string) => {
     if (!squashDialog) return
-    const { oldestSha } = squashDialog
+    const { oldestSha, anchor } = squashDialog
     setSquashDialog(null)
-    performCommitAction('squash', oldestSha, message).catch((err) => {
-      showError('Squash failed', err)
+    performCommitAction('squash', oldestSha, message, anchor).catch((err) => {
+      reportActionError(anchor, 'Squash failed', err)
     })
-  }, [squashDialog, performCommitAction, showError])
+  }, [squashDialog, performCommitAction])
   const isGraphAnimating = graphAnimation !== null
 
   if (!layout) {
     return (
       <div style={{ flex: 1, height: '100%', position: 'relative', overflow: 'auto' }}>
-        <CheckoutTerminal view="history" zoom={zoom} />
+        <ActionTerminal view="history" zoom={zoom} />
         <div style={{ height: '100%', display: 'grid', placeItems: 'center', color: '#45475a', fontSize: 13 }}>
           No commits to display
         </div>
@@ -4547,7 +4551,8 @@ export function GraphCanvas() {
               <CommitActionButton
                 label="Rebase"
                 tone="success"
-                onClick={() => handleRebaseClick(rebaseHoverLock.targetRefName)}
+                disabled={pendingMutation}
+                onClick={(event) => handleRebaseClick(rebaseHoverLock.targetRefName, getActionAnchor(event.currentTarget))}
                 onMouseLeave={handleRebaseHoverEnd}
               />
             </div>
@@ -4839,7 +4844,7 @@ export function GraphCanvas() {
         </div>
       </div>
 
-      <CheckoutTerminal
+      <ActionTerminal
         view="history" zoom={renderedZoom} translateX={graphTranslateX} translateY={graphTranslateY}
         transition={`transform ${cameraTransition}`}
       />
@@ -5625,7 +5630,8 @@ export function GraphCanvas() {
                       key={commitAction.action}
                       label={commitAction.label}
                       tone={commitAction.tone}
-                      onClick={() => handleCommitAction(commitAction.action)}
+                      disabled={pendingMutation}
+                      onClick={(event) => handleCommitAction(commitAction.action, getActionAnchor(event.currentTarget))}
                       onMouseEnter={() => handleCommitActionHoverStart(commitAction.action, node.row.sha)}
                       onMouseLeave={handleActionPreviewEnd}
                     />
@@ -5684,7 +5690,8 @@ export function GraphCanvas() {
                   <CommitActionButton
                     label="Rebase"
                     tone="success"
-                    onClick={() => handleRebaseClick(visibleRowRebaseTargetRef)}
+                    disabled={pendingMutation}
+                    onClick={(event) => handleRebaseClick(visibleRowRebaseTargetRef, getActionAnchor(event.currentTarget))}
                     onMouseEnter={(event) => handleRebaseHoverStart(visibleRowRebaseTargetRef, node, event)}
                     onMouseLeave={rebaseHoverLock?.targetRefName === visibleRowRebaseTargetRef
                       ? undefined
@@ -5704,6 +5711,7 @@ export function GraphCanvas() {
                   <CommitActionButton
                     label="Merge"
                     tone="merge"
+                    disabled={pendingMutation}
                     onClick={handleMergeClick}
                     onMouseEnter={handleMergeHoverStart}
                     onMouseLeave={handleMergeHoverEnd}
@@ -5717,7 +5725,7 @@ export function GraphCanvas() {
                     tone="neutral"
                     size="compact"
                     variant="ghost"
-                    onClick={() => handleMoveRef(node.row.sha)}
+                    onClick={(event) => handleMoveRef(node.row.sha, getActionAnchor(event.currentTarget))}
                   />
                 </div>
               )}
@@ -5784,7 +5792,7 @@ export function GraphCanvas() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation()
-                            handleCreateRef(kind, node.row.sha)
+                            handleCreateRef(kind, node.row.sha, getActionAnchor(e.currentTarget))
                           }}
                           style={{
                             height: 28,

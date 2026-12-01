@@ -1,27 +1,28 @@
 import { useLayoutEffect, useRef } from 'react'
-import type { CheckoutAnchor, CheckoutOutput } from '../checkout-output'
+import type { ActionAnchor, ActionOutput } from '../action-output'
 import { useAppStore } from '../store'
-import './checkout-terminal.css'
+import './action-terminal.css'
 
 const TERMINAL_WIDTH = 352
-const STATUS: Record<CheckoutOutput['status'], string> = {
+const STATUS: Record<ActionOutput['status'], string> = {
   running: 'Running',
   refreshing: 'Refreshing graph…',
-  succeeded: 'Checked out',
+  succeeded: 'Done',
   failed: 'Failed',
   unconfirmed: 'Result unknown',
-  'refresh-failed': 'Checked out · refresh failed',
+  'refresh-failed': 'Done · refresh failed',
 }
 
 /** Capture the button before selection, virtualization or a confirmation dialog removes it. */
-export function getCheckoutAnchor(button: HTMLButtonElement): CheckoutAnchor | undefined {
-  const origin = button.ownerDocument.querySelector<HTMLElement>('[data-checkout-origin]')
+export function getActionAnchor(button: HTMLButtonElement): ActionAnchor | undefined {
+  const origin = button.ownerDocument.querySelector<HTMLElement>('[data-action-origin]')
   const viewport = origin?.parentElement
-  const view = origin?.dataset.checkoutOrigin
+  const view = origin?.dataset.actionOrigin
   if (!origin || !viewport || (view !== 'history' && view !== 'reflog')) return
 
   const graph = origin.getBoundingClientRect()
   const scale = graph.width / origin.offsetWidth
+  if (!Number.isFinite(scale) || scale <= 0 || viewport.clientWidth <= 16) return
   const bounds = viewport.getBoundingClientRect()
   const trigger = button.getBoundingClientRect()
   const width = Math.min(TERMINAL_WIDTH, viewport.clientWidth - 16)
@@ -29,7 +30,7 @@ export function getCheckoutAnchor(button: HTMLButtonElement): CheckoutAnchor | u
   return { view, x: (left - graph.left) / scale, y: (trigger.bottom + 6 - graph.top) / scale, width }
 }
 
-export async function checkoutAt(anchor: CheckoutAnchor | undefined, sha: string, refName?: string) {
+export async function checkoutAt(anchor: ActionAnchor | undefined, sha: string, refName?: string) {
   const { checkoutSha, pendingMutation, showError } = useAppStore.getState()
   try {
     await checkoutSha(sha, { refName, anchor })
@@ -39,18 +40,20 @@ export async function checkoutAt(anchor: CheckoutAnchor | undefined, sha: string
   }
 }
 
-export function CheckoutTerminal({
+export function ActionTerminal({
   view, zoom = 1, translateX = 0, translateY = 0, transition,
 }: {
-  view: CheckoutAnchor['view']
+  view: ActionAnchor['view']
   zoom?: number
   translateX?: number
   translateY?: number
   transition?: string
 }) {
-  const output = useAppStore((s) => s.checkoutOutput?.anchor?.view === view ? s.checkoutOutput : null)
-  const dismiss = useAppStore((s) => s.dismissCheckoutOutput)
+  const output = useAppStore((s) => s.actionOutput?.anchor?.view === view ? s.actionOutput : null)
+  const dismiss = useAppStore((s) => s.dismissActionOutput)
   const anchor = output?.anchor
+  const title = output && [output.label, output.target].filter(Boolean).join(' ')
+  const status = output && (output.label === 'Checkout' && output.status === 'succeeded' ? 'Checked out' : STATUS[output.status])
   const panel = useRef<HTMLElement>(null)
   const log = useRef<HTMLPreElement>(null)
   const follow = useRef(true)
@@ -72,34 +75,34 @@ export function CheckoutTerminal({
 
   return (
     <div
-      data-checkout-origin={view}
-      className="checkout-origin"
+      data-action-origin={view}
+      className="action-origin"
       style={{ transform: `translate(${translateX}px, ${translateY}px) scale(${zoom})`, transition }}
     >
       {output && anchor && (
         <section
           ref={panel}
-          aria-label="Checkout terminal"
-          className="checkout-terminal"
+          aria-label={`${output.label} terminal`}
+          className="action-terminal"
           data-status={output.status}
           style={{ left: anchor.x, top: anchor.y, width: anchor.width, transform: `scale(${1 / zoom})` }}
           onClick={(event) => event.stopPropagation()}
         >
           <header>
-            <span className="checkout-prompt" aria-hidden="true">❯_</span>
-            <strong title={output.target}>{output.target}</strong>
-            <span className="checkout-status" role="status">{STATUS[output.status]}</span>
-            <button type="button" aria-label="Close checkout terminal" onClick={dismiss}>×</button>
+            <span className="action-prompt" aria-hidden="true">❯_</span>
+            <strong title={title ?? undefined}>{title}</strong>
+            <span className="action-status" role="status">{status}</span>
+            <button type="button" aria-label="Close action terminal" onClick={dismiss}>×</button>
           </header>
           <pre
             ref={log}
             role="log"
-            aria-label="Checkout output"
+            aria-label={`${output.label} output`}
             tabIndex={0}
             onScroll={({ currentTarget: el }) => {
               follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 2
             }}
-          >{output.text.replace(/\r\n?/g, '\n') || `Starting checkout of ${output.target}…`}</pre>
+          >{output.text.replace(/\r\n?|\0/g, '\n') || (output.status === 'running' ? 'Waiting for Git…' : status)}</pre>
         </section>
       )}
     </div>

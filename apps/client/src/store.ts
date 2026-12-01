@@ -44,7 +44,7 @@ import {
   continueOperation as continueOperationApi,
   refAction,
   checkout as checkoutApi,
-  CheckoutResultUnknownError,
+  GitResultUnknownError,
   getReflog,
   getWorktreeChanges,
   getWorktreeGraphStates,
@@ -76,7 +76,7 @@ import {
   type OptimisticGraph,
 } from './optimistic-graph'
 import { mergeHistory } from './history-pagination'
-import { appendCheckoutLine, appendCheckoutOutput } from './checkout-output'
+import { appendActionLine, appendActionOutput, type ActionAnchor, type ActionOutput } from './action-output'
 import { recordStorePublication } from './performance-metrics'
 import { deriveGraphModel } from './components/graph-canvas/graph-model'
 import { StableLaneLayout } from './components/graph-canvas/stable-lanes'
@@ -198,41 +198,41 @@ type StoreSetter = (
 ) => void
 type StoreGetter = () => AppState
 
-// Apply a history-rewriting prediction (commit action / merge / rebase): show
-// the predicted layout, focus either the requested ref or the predicted new
-// HEAD, scroll to the new HEAD, and take the pending lock. With no prediction
-// we still take the lock to block further actions while the server works.
+interface GraphActionTask {
+  readonly repoId: string
+  request<T>(send: (repoId: string, progress?: (event: GitCommandEvent) => void) => Promise<T>, rollback?: () => void): Promise<T>
+  history(): Promise<[RefSummary[], HistoryWindowResponse]>
+}
+
+// Update the selected ref or predicted HEAD. An anchored action keeps the
+// graph viewport at the initiating button while the history changes.
 function applyOptimisticRewrite(
   set: StoreSetter,
   snapshot: OptimisticSnapshot,
   predicted: OptimisticGraph | null,
   focusRefName?: string,
+  keepViewport = false,
 ) {
   if (!predicted) {
-    set({
-      pendingMutation: true,
-      ...(focusRefName
-        ? {
-            selectedSha: null,
-            selectedRefName: focusRefName,
-            commitDetail: null,
-            commitDiff: null,
-            commitPRs: [],
-            commitFileDiffs: {},
-            mergePreview: null,
-          }
-        : {}),
-    })
+    if (focusRefName) {
+      set({
+        selectedSha: null,
+        selectedRefName: focusRefName,
+        commitDetail: null,
+        commitDiff: null,
+        commitPRs: [],
+        commitFileDiffs: {},
+        mergePreview: null,
+      })
+    }
     return
   }
   set((s) => ({
-    pendingMutation: true,
     refs: predicted.refs,
     historyWindow: optimisticHistoryWindow(snapshot.historyWindow, predicted.rows),
     selectedSha: focusRefName ? null : predicted.headSha,
     selectedRefName: focusRefName ?? null,
-    scrollToSha: predicted.headSha,
-    scrollToKey: s.scrollToKey + 1,
+    ...(!keepViewport && { scrollToSha: predicted.headSha, scrollToKey: s.scrollToKey + 1 }),
     commitDetail: null,
     commitDiff: null,
     commitPRs: [],
@@ -402,6 +402,10 @@ function isSessionError(err: unknown): boolean {
   return err instanceof Error && err.message.includes('No session found')
 }
 
+function isMissingGitSession(err: unknown): boolean {
+  return err instanceof Error && 'code' in err && err.code === 'NOT_FOUND' && isSessionError(err)
+}
+
 function prependRecentRepo(recentRepos: string[], repoPath: string): string[] {
   return [repoPath, ...recentRepos.filter((existingPath) => existingPath !== repoPath)]
     .slice(0, MAX_RECENT_REPOS)
@@ -459,7 +463,7 @@ async function openRepoByPathImpl(
     reflogLoading: false,
     pendingMutation: false,
     pendingCheckout: false,
-    checkoutOutput: null,
+    actionOutput: null,
   })
   try {
     const res = await openRepo({ path })
@@ -679,6 +683,123 @@ export const useAppStore = create<AppState>((baseSet, get) => {
         ),
       }
     })
+  }
+
+  async function runGraphAction(
+    label: string,
+    target: string,
+    anchor: ActionAnchor | undefined,
+    work: (task: GraphActionTask) => Promise<void>,
+  ): Promise<void> {
+    const { repoPath, repoId: initialId, pendingMutation } = get()
+    if (!initialId || !repoPath || (pendingMutation && !anchor)) return
+    if (pendingMutation) throw new Error('Another Git operation is running.')
+    let repoId = initialId
+    const openRequest = repoOpenRequestId
+    const current = () => repoOpenRequestId === openRequest && get().repoId === repoId
+    const assertCurrent = () => {
+      if (!current()) throw new Error('The active repository changed.')
+    }
+    let active = true
+    const updateOutput = (update: (output: ActionOutput) => ActionOutput) => {
+      if (!active || !anchor || !current() || get().actionOutput?.anchor !== anchor) return
+      set(({ actionOutput }) => actionOutput ? { actionOutput: update(actionOutput) } : {})
+    }
+    const progress = (event: GitCommandEvent) => updateOutput((output) => ({
+      ...output, text: appendActionOutput(output.text, event),
+    }))
+    let gitFinished = false
+    let refreshAfterFailure = false
+    const previous = get().actionOutput
+    set({
+      pendingMutation: true,
+      ...(anchor && { actionOutput: {
+        label, target, anchor, status: 'running',
+        // A confirmed force push follows the rejection at the original button.
+        text: previous?.anchor === anchor ? previous.text : '',
+      } }),
+    })
+
+    const task: GraphActionTask = {
+      get repoId() { return repoId },
+      async request(send, rollback) {
+        const execute = () => anchor ? send(repoId, progress) : withTimeout(send(repoId), MUTATION_TIMEOUT_MS)
+        try {
+          let result
+          try {
+            result = await execute()
+          } catch (error) {
+            assertCurrent()
+            // Retry only when the server explicitly refused admission. Losing
+            // the connection after a push or commit must never replay it.
+            if (!isMissingGitSession(error)) throw error
+            const reopened = await withTimeout(openRepo({ path: repoPath }), MUTATION_TIMEOUT_MS)
+            assertCurrent()
+            repoId = reopened.repoId
+            set({ repoId, githubUrl: reopened.githubUrl, totalCommitCount: reopened.totalCommitCount })
+            result = await execute()
+          }
+          assertCurrent()
+          gitFinished = true
+          updateOutput((output) => ({ ...output, status: 'refreshing' }))
+          return result
+        } catch (error) {
+          if (current()) rollback?.()
+          throw error
+        }
+      },
+      async history() {
+        const rows = Math.max(INITIAL_ROWS, get().historyWindow?.rows.length ?? 0)
+        const result = await withTimeout(fetchRefsAndHistory(repoId, get().normalizeAcrossWorktrees, rows), MUTATION_TIMEOUT_MS)
+        assertCurrent()
+        return result
+      },
+    }
+
+    try {
+      await work(task)
+      updateOutput((output) => ({ ...output, status: 'succeeded' }))
+    } catch (error) {
+      if (!current()) return
+      const status = gitFinished ? 'refresh-failed' : error instanceof GitResultUnknownError ? 'unconfirmed' : 'failed'
+      const detail = error instanceof Error ? error.message : String(error)
+      const message = gitFinished ? `Git finished, but the graph refresh failed: ${detail}` : detail
+      updateOutput((output) => ({ ...output, status, text: appendActionLine(output.text, message) }))
+      // A conflict or a lost response can leave the worktree changed.
+      refreshAfterFailure = true
+      throw error
+    } finally {
+      active = false
+      if (current()) {
+        set({ pendingMutation: false })
+        if (refreshAfterFailure) void get().reloadFromServer()
+      }
+    }
+  }
+
+  async function refreshHistoryEdit(
+    task: GraphActionTask, nextSha: string, predicted: OptimisticGraph | null,
+    countDelta: number, anchor?: ActionAnchor, focusBranch?: string,
+  ) {
+    const [refs, hist] = await task.history()
+    const branch = focusBranch && (refs.find((ref) => ref.kind === 'head' && ref.isCurrent)?.shortName ?? focusBranch)
+    set((s) => ({
+      refs,
+      historyWindow: hist,
+      graphAnimationSuppressToken: predicted ? s.graphAnimationSuppressToken + 1 : s.graphAnimationSuppressToken,
+      totalCommitCount: Math.max(s.totalCommitCount + countDelta, hist.rows.length),
+      selectedSha: branch ? null : nextSha,
+      selectedRefName: branch ?? null,
+      ...(!anchor && { scrollToSha: nextSha, scrollToKey: s.scrollToKey + 1 }),
+      commitDetail: null,
+      commitDiff: null,
+      commitPRs: [],
+      commitFileDiffs: {},
+      mergePreview: null,
+    }))
+    if (!branch) loadSelectedCommitExtras(task.repoId, nextSha)
+    void get().loadWorktreeChanges()
+    if (get().viewMode === 'reflog') void get().loadReflog()
   }
 
   return {
@@ -1340,11 +1461,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
     await get().loadReflog()
   },
 
-  recoverBranch: async (branchName, sha) => {
-    await get().performRefAction('create', branchName, sha)
-    set({ selectedSha: sha })
-    void get().loadReflog()
-  },
+  recoverBranch: (branchName, sha, anchor) => get().performRefAction('create', branchName, sha, undefined, anchor),
 
   fetchCommitCIStatusesIfNeeded: (shas) => {
     const { repoId, commitCIStatus } = get()
@@ -1445,7 +1562,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
       commitFileDiffs: {},
       pendingMutation: false,
       pendingCheckout: false,
-      checkoutOutput: null,
+      actionOutput: null,
       reflog: null,
       reflogLoading: false,
       reflogMaxCount: REFLOG_PAGE_SIZE,
@@ -1717,414 +1834,151 @@ export const useAppStore = create<AppState>((baseSet, get) => {
     }
   },
 
-  performRefAction: async (action, refName, sha, force) => {
-    if (action === 'checkout') return get().checkoutSha(sha, { refName })
-    const { repoPath } = get()
-    let repoId = get().repoId as string
-    if (!repoId || !repoPath) return
-    if (get().pendingMutation) return
+  performRefAction: async (action, refName, sha, force, anchor) => {
+    if (action === 'checkout') return get().checkoutSha(sha, { refName, anchor })
+    const remote = action === 'push' || action === 'fetch' ? get().selectedRemoteName ?? undefined : undefined
+    const label = {
+      push: force ? 'Force push' : 'Push', fetch: 'Fetch', delete: 'Delete branch', 'delete-tag': 'Delete tag',
+      move: 'Move', reset: 'Reset', create: 'Create branch', 'create-tag': 'Create tag',
+    }[action]
+    await runGraphAction(label, action === 'fetch' ? remote ?? 'all remotes' : refName, anchor, async (task) => {
+      const snapshot = captureSnapshot(get())
+      const rows = snapshot.historyWindow?.rows ?? []
 
-    const remote = action === 'push' || action === 'fetch'
-      ? get().selectedRemoteName ?? undefined
-      : undefined
-    const snapshot = captureSnapshot(get())
-    const rows = snapshot.historyWindow?.rows ?? []
+      const predicted = action === 'move' || action === 'reset'
+        ? predictMoveRef(rows, snapshot.refs, refName, sha)
+        : null
 
-    const predicted = action === 'move' || action === 'reset'
-      ? predictMoveRef(rows, snapshot.refs, refName, sha)
-      : null
-
-    if (predicted) {
-      set({
-        pendingMutation: true,
-        refs: predicted.refs,
-        historyWindow: optimisticHistoryWindow(snapshot.historyWindow, predicted.rows),
-        mergePreview: null,
-        ...(action === 'move'
-          ? {
-              selectedRefName: refName,
-              selectedSha: sha,
-              scrollToSha: null,
-              commitDetail: null,
-              commitDiff: null,
-              commitPRs: [],
-              commitFileDiffs: {},
-            }
-          : { selectedRefName: null }),
-      })
-    } else {
-      set({ pendingMutation: true })
-    }
-
-    try {
-      await withTimeout((async () => {
-        try {
-          await refAction(repoId, action, refName, sha, force, remote)
-        } catch (err) {
-          if (isSessionError(err) || isConnectionLostError(err)) {
-            const res = await openRepo({ path: repoPath })
-            repoId = res.repoId
-            set({ repoId, githubUrl: res.githubUrl, totalCommitCount: res.totalCommitCount })
-            await refAction(repoId, action, refName, sha, force, remote)
-          } else {
-            throw err
-          }
-        }
-      })(), MUTATION_TIMEOUT_MS)
-    } catch (err) {
-      set({ ...snapshot, pendingMutation: false })
-      throw err
-    }
-
-    // Reconcile against the authoritative reload. Suppress the relayout
-    // animation only when we already animated to a prediction.
-    const [refs, hist] = await fetchRefsAndHistory(repoId, get().normalizeAcrossWorktrees)
-    void get().loadWorktreeChanges()
-    void get().loadWorktrees()
-    if (action === 'fetch') {
-      const targetSha = fetchVisibleTipSha(refs)
-      const visibleTargetSha = targetSha && historyContainsSha(hist, targetSha) ? targetSha : null
-      set((s) => ({
-        pendingMutation: false,
-        refs,
-        historyWindow: hist,
-        totalCommitCount: Math.max(s.totalCommitCount, hist.rows.length),
-        selectedSha: visibleTargetSha ?? s.selectedSha,
-        selectedRefName: null,
-        scrollToSha: visibleTargetSha ?? s.scrollToSha,
-        scrollToKey: visibleTargetSha ? s.scrollToKey + 1 : s.scrollToKey,
-        commitDetail: visibleTargetSha ? null : s.commitDetail,
-        commitDiff: visibleTargetSha ? null : s.commitDiff,
-        commitPRs: visibleTargetSha ? [] : s.commitPRs,
-        commitFileDiffs: visibleTargetSha ? {} : s.commitFileDiffs,
-        mergePreview: null,
-      }))
-      if (visibleTargetSha) loadSelectedCommitExtras(repoId, visibleTargetSha)
-      if (get().viewMode === 'reflog') void get().loadReflog()
-      return
-    }
-    if (action === 'move') {
-      set((s) => ({
-        pendingMutation: false,
-        graphAnimationSuppressToken: predicted
-          ? s.graphAnimationSuppressToken + 1
-          : s.graphAnimationSuppressToken,
-        refs,
-        historyWindow: hist,
-        selectedRefName: refName,
-        selectedSha: sha,
-        scrollToSha: null,
-        commitDetail: null,
-        commitDiff: null,
-        commitPRs: [],
-        commitFileDiffs: {},
-        mergePreview: null,
-      }))
-      loadSelectedCommitExtras(repoId, sha)
-      return
-    }
-
-    // A push is what triggers CI on the remote, so poll the pushed tip until
-    // its check-runs appear and settle.
-    if (action === 'push') get().watchCommitCIStatus(sha)
-    if (action === 'create' || action === 'create-tag') {
-      set((s) => ({
-        pendingMutation: false,
-        graphAnimationSuppressToken: predicted
-          ? s.graphAnimationSuppressToken + 1
-          : s.graphAnimationSuppressToken,
-        refs,
-        historyWindow: hist,
-        selectedRefName: refName,
-        selectedSha: sha,
-        scrollToSha: null,
-        commitDetail: null,
-        commitDiff: null,
-        commitPRs: [],
-        commitFileDiffs: {},
-        mergePreview: null,
-      }))
-      loadSelectedCommitExtras(repoId, sha)
-      return
-    }
-    set((s) => ({
-      pendingMutation: false,
-      pendingCheckout: false,
-      graphAnimationSuppressToken: predicted
-        ? s.graphAnimationSuppressToken + 1
-        : s.graphAnimationSuppressToken,
-      refs,
-      historyWindow: hist,
-      selectedRefName: null,
-      mergePreview: null,
-    }))
-  },
-
-  performCommitAction: async (action, sha, message) => {
-    const { repoPath } = get()
-    let repoId = get().repoId as string
-    if (!repoId || !repoPath) return
-    if (get().pendingMutation) return
-
-    const snapshot = captureSnapshot(get())
-    const rows = snapshot.historyWindow?.rows ?? []
-
-    // Predict: uncommit drops the tip; squash replaces a first-parent range;
-    // cherry-pick/revert append a fresh commit. Placeholder SHAs are swapped
-    // for the real ones on reconcile.
-    let predicted: OptimisticGraph | null = null
-    if (action === 'uncommit') {
-      predicted = predictUncommit(rows, snapshot.refs, sha)
-    } else if (action === 'squash') {
-      predicted = predictSquash(rows, snapshot.refs, sha, message ?? '')
-    } else {
-      const original = rows.find((r) => r.sha === sha)
-      const subject =
-        action === 'revert'
-          ? `Revert "${original?.subject ?? sha.slice(0, 8)}"`
-          : (original?.subject ?? sha.slice(0, 8))
-      predicted = predictAppendOnHead(rows, snapshot.refs, subject, action)
-    }
-    applyOptimisticRewrite(set, snapshot, predicted)
-
-    let result: { ok: boolean; message: string; headSha: string }
-    try {
-      result = await withTimeout((async () => {
-        try {
-          return await commitAction(repoId, action, sha, message)
-        } catch (err) {
-          if (isSessionError(err)) {
-            const res = await openRepo({ path: repoPath })
-            repoId = res.repoId
-            set({ repoId, githubUrl: res.githubUrl, totalCommitCount: res.totalCommitCount })
-            return await commitAction(repoId, action, sha, message)
-          }
-          throw err
-        }
-      })(), MUTATION_TIMEOUT_MS)
-    } catch (err) {
-      set({ ...snapshot, pendingMutation: false })
-      throw err
-    }
-
-    const [refs, hist] = await fetchRefsAndHistory(repoId, get().normalizeAcrossWorktrees)
-    const nextSha = result.headSha
-    const squashCount = action === 'squash'
-      ? getSquashRange(rows, snapshot.refs, sha)?.length ?? 1
-      : 0
-    const totalCommitCountDelta = action === 'uncommit'
-      ? -1
-      : action === 'squash'
-        ? 1 - squashCount
-        : 1
-    set((s) => ({
-      pendingMutation: false,
-      graphAnimationSuppressToken: predicted
-        ? s.graphAnimationSuppressToken + 1
-        : s.graphAnimationSuppressToken,
-      refs,
-      historyWindow: hist,
-      totalCommitCount: Math.max(s.totalCommitCount + totalCommitCountDelta, hist.rows.length),
-      selectedSha: nextSha,
-      selectedRefName: null,
-      scrollToSha: nextSha,
-      scrollToKey: s.scrollToKey + 1,
-      commitDetail: null,
-      commitDiff: null,
-      commitPRs: [],
-      commitFileDiffs: {},
-      mergePreview: null,
-    }))
-
-    loadSelectedCommitExtras(repoId, nextSha)
-    void get().loadWorktreeChanges()
-    if (get().viewMode === 'reflog') void get().loadReflog()
-  },
-
-  performMergeRef: async (refName) => {
-    const { repoPath } = get()
-    let repoId = get().repoId as string
-    if (!repoId || !repoPath) return
-    if (get().pendingMutation) return
-
-    const snapshot = captureSnapshot(get())
-    const predicted = predictMerge(snapshot.historyWindow?.rows ?? [], snapshot.refs, refName)
-    const currentBranchName = snapshot.refs.find(
-      (ref) => ref.kind === 'head' && ref.isCurrent,
-    )?.shortName
-    applyOptimisticRewrite(set, snapshot, predicted, currentBranchName)
-
-    let result: { ok: boolean; message: string; headSha: string }
-    try {
-      result = await withTimeout((async () => {
-        try {
-          return await mergeRefApi(repoId, refName)
-        } catch (err) {
-          if (isSessionError(err)) {
-            const res = await openRepo({ path: repoPath })
-            repoId = res.repoId
-            set({ repoId, githubUrl: res.githubUrl, totalCommitCount: res.totalCommitCount })
-            return await mergeRefApi(repoId, refName)
-          }
-          throw err
-        }
-      })(), MUTATION_TIMEOUT_MS)
-    } catch (err) {
-      let changes: WorktreeChangesResponse | null = null
-      try {
-        changes = await getWorktreeChanges(repoId)
-      } catch (changesErr) {
-        console.error('Failed to load worktree after failed merge:', changesErr)
+      if (predicted) {
+        set({
+          refs: predicted.refs,
+          historyWindow: optimisticHistoryWindow(snapshot.historyWindow, predicted.rows),
+          mergePreview: null,
+          ...(action === 'move'
+            ? {
+                selectedRefName: refName,
+                selectedSha: sha,
+                scrollToSha: null,
+                commitDetail: null,
+                commitDiff: null,
+                commitPRs: [],
+                commitFileDiffs: {},
+              }
+            : { selectedRefName: null }),
+        })
       }
-      set({
-        ...snapshot,
-        pendingMutation: false,
-        ...(changes
-          ? {
-              worktreeChanges: changes,
-              worktreeFileDiffs: {},
-              worktreeSelected: conflictedFileCount(changes) > 0,
-            }
-          : {}),
-      })
-      throw err
-    }
 
-    const [refs, hist] = await fetchRefsAndHistory(repoId, get().normalizeAcrossWorktrees)
-    const nextSha = result.headSha
-    const reconciledBranchName = refs.find(
-      (ref) => ref.kind === 'head' && ref.isCurrent,
-    )?.shortName ?? currentBranchName
-    set((s) => ({
-      pendingMutation: false,
-      graphAnimationSuppressToken: predicted
-        ? s.graphAnimationSuppressToken + 1
-        : s.graphAnimationSuppressToken,
-      refs,
-      historyWindow: hist,
-      totalCommitCount: Math.max(s.totalCommitCount + 1, hist.rows.length),
-      selectedSha: reconciledBranchName ? null : nextSha,
-      selectedRefName: reconciledBranchName ?? null,
-      scrollToSha: nextSha,
-      scrollToKey: s.scrollToKey + 1,
-      commitDetail: null,
-      commitDiff: null,
-      commitPRs: [],
-      commitFileDiffs: {},
-      mergePreview: null,
-    }))
-
-    if (!reconciledBranchName) loadSelectedCommitExtras(repoId, nextSha)
-    void get().loadWorktreeChanges()
-  },
-
-  performRebaseRef: async (refName) => {
-    const { repoPath } = get()
-    let repoId = get().repoId as string
-    if (!repoId || !repoPath) return
-    if (get().pendingMutation) return
-
-    const snapshot = captureSnapshot(get())
-    const predicted = predictRebase(snapshot.historyWindow?.rows ?? [], snapshot.refs, refName)
-    applyOptimisticRewrite(set, snapshot, predicted)
-
-    let result: { ok: boolean; message: string; headSha: string }
-    try {
-      result = await withTimeout((async () => {
-        try {
-          return await rebaseRefApi(repoId, refName)
-        } catch (err) {
-          if (isSessionError(err)) {
-            const res = await openRepo({ path: repoPath })
-            repoId = res.repoId
-            set({ repoId, githubUrl: res.githubUrl, totalCommitCount: res.totalCommitCount })
-            return await rebaseRefApi(repoId, refName)
-          }
-          throw err
-        }
-      })(), MUTATION_TIMEOUT_MS)
-    } catch (err) {
-      let refs: RefSummary[] | null = null
-      let hist: HistoryWindowResponse | null = null
-      let changes: WorktreeChangesResponse | null = null
-      try {
-        [refs, hist, changes] = await Promise.all([
-          getRefs(repoId),
-          queryHistory(repoId, {
-            repoId,
-            scope: { kind: 'all' },
-            anchor: { kind: 'head' },
-            beforeRows: 0,
-            afterRows: INITIAL_ROWS,
-            firstParent: false,
-            topoOrder: true,
-            normalizeAcrossWorktrees: get().normalizeAcrossWorktrees,
-          }),
-          getWorktreeChanges(repoId),
-        ])
-      } catch (reloadErr) {
-        console.error('Failed to load graph after failed rebase:', reloadErr)
-      }
-      set((s) => {
-        if (!refs || !hist) {
-          return {
-            ...snapshot,
-            pendingMutation: false,
-            ...(changes
-              ? {
-                  worktreeChanges: changes,
-                  worktreeFileDiffs: {},
-                  worktreeSelected: conflictedFileCount(changes) > 0,
-                }
-              : {}),
-          }
-        }
-
-        return {
-          pendingMutation: false,
+      await task.request((id, progress) => refAction(id, action, refName, sha, force, remote, progress), () => set(snapshot))
+      const [refs, hist] = await task.history()
+      const { repoId } = task
+      void get().loadWorktreeChanges()
+      void get().loadWorktrees()
+      if (action === 'fetch') {
+        const targetSha = fetchVisibleTipSha(refs)
+        const visibleTargetSha = targetSha && historyContainsSha(hist, targetSha) ? targetSha : null
+        set((s) => ({
           refs,
           historyWindow: hist,
           totalCommitCount: Math.max(s.totalCommitCount, hist.rows.length),
-          selectedSha: null,
+          selectedSha: visibleTargetSha ?? s.selectedSha,
           selectedRefName: null,
-          scrollToSha: changes?.headSha ?? null,
-          scrollToKey: changes ? s.scrollToKey + 1 : s.scrollToKey,
+          ...(!anchor && visibleTargetSha && { scrollToSha: visibleTargetSha, scrollToKey: s.scrollToKey + 1 }),
+          commitDetail: visibleTargetSha ? null : s.commitDetail,
+          commitDiff: visibleTargetSha ? null : s.commitDiff,
+          commitPRs: visibleTargetSha ? [] : s.commitPRs,
+          commitFileDiffs: visibleTargetSha ? {} : s.commitFileDiffs,
+          mergePreview: null,
+        }))
+        if (visibleTargetSha) loadSelectedCommitExtras(repoId, visibleTargetSha)
+        if (get().viewMode === 'reflog') void get().loadReflog()
+        return
+      }
+      // A push is what triggers CI on the remote, so poll the pushed tip until
+      // its check-runs appear and settle.
+      if (action === 'push') get().watchCommitCIStatus(sha)
+      if (action === 'create' || action === 'create-tag' || action === 'move') {
+        set((s) => ({
+          graphAnimationSuppressToken: predicted
+            ? s.graphAnimationSuppressToken + 1
+            : s.graphAnimationSuppressToken,
+          refs,
+          historyWindow: hist,
+          selectedRefName: refName,
+          selectedSha: sha,
+          scrollToSha: null,
           commitDetail: null,
           commitDiff: null,
           commitPRs: [],
           commitFileDiffs: {},
           mergePreview: null,
-          worktreeChanges: changes,
-          worktreeFileDiffs: {},
-          worktreeSelected: changes ? conflictedFileCount(changes) > 0 : s.worktreeSelected,
-        }
-      })
-      throw err
-    }
+        }))
+        loadSelectedCommitExtras(repoId, sha)
+        if (get().viewMode === 'reflog') void get().loadReflog()
+        return
+      }
+      set((s) => ({
+        graphAnimationSuppressToken: predicted
+          ? s.graphAnimationSuppressToken + 1
+          : s.graphAnimationSuppressToken,
+        refs,
+        historyWindow: hist,
+        selectedRefName: null,
+        mergePreview: null,
+      }))
+    })
+  },
 
-    const [refs, hist] = await fetchRefsAndHistory(repoId, get().normalizeAcrossWorktrees)
-    const nextSha = result.headSha
-    set((s) => ({
-      pendingMutation: false,
-      graphAnimationSuppressToken: predicted
-        ? s.graphAnimationSuppressToken + 1
-        : s.graphAnimationSuppressToken,
-      refs,
-      historyWindow: hist,
-      totalCommitCount: Math.max(s.totalCommitCount, hist.rows.length),
-      selectedSha: nextSha,
-      selectedRefName: null,
-      scrollToSha: nextSha,
-      scrollToKey: s.scrollToKey + 1,
-      commitDetail: null,
-      commitDiff: null,
-      commitPRs: [],
-      commitFileDiffs: {},
-      mergePreview: null,
-    }))
+  performCommitAction: async (action, sha, message, anchor) => {
+    const label = { 'cherry-pick': 'Cherry-pick', revert: 'Revert', uncommit: 'Uncommit', squash: 'Squash' }[action]
+    await runGraphAction(label, sha.slice(0, 8), anchor, async (task) => {
+      const snapshot = captureSnapshot(get())
+      const rows = snapshot.historyWindow?.rows ?? []
 
-    loadSelectedCommitExtras(repoId, nextSha)
-    void get().loadWorktreeChanges()
+      // Predict: uncommit drops the tip; squash replaces a first-parent range;
+      // cherry-pick/revert append a fresh commit. Placeholder SHAs are swapped
+      // for the real ones on reconcile.
+      let predicted: OptimisticGraph | null = null
+      if (action === 'uncommit') {
+        predicted = predictUncommit(rows, snapshot.refs, sha)
+      } else if (action === 'squash') {
+        predicted = predictSquash(rows, snapshot.refs, sha, message ?? '')
+      } else {
+        const original = rows.find((r) => r.sha === sha)
+        const subject =
+          action === 'revert'
+            ? `Revert "${original?.subject ?? sha.slice(0, 8)}"`
+            : (original?.subject ?? sha.slice(0, 8))
+        predicted = predictAppendOnHead(rows, snapshot.refs, subject, action)
+      }
+      applyOptimisticRewrite(set, snapshot, predicted, undefined, !!anchor)
+
+      const result = await task.request((id, progress) => commitAction(id, action, sha, message, progress), () => set(snapshot))
+      const delta = action === 'uncommit' ? -1 : action === 'squash'
+        ? 1 - (getSquashRange(rows, snapshot.refs, sha)?.length ?? 1)
+        : 1
+      await refreshHistoryEdit(task, result.headSha, predicted, delta, anchor)
+    })
+  },
+
+  performMergeRef: async (refName, anchor) => {
+    await runGraphAction('Merge', refName, anchor, async (task) => {
+      const snapshot = captureSnapshot(get())
+      const predicted = predictMerge(snapshot.historyWindow?.rows ?? [], snapshot.refs, refName)
+      const branch = snapshot.refs.find((ref) => ref.kind === 'head' && ref.isCurrent)?.shortName
+      applyOptimisticRewrite(set, snapshot, predicted, branch, !!anchor)
+      const result = await task.request((id, progress) => mergeRefApi(id, refName, progress), () => set(snapshot))
+      await refreshHistoryEdit(task, result.headSha, predicted, 1, anchor, branch)
+    })
+  },
+
+  performRebaseRef: async (refName, anchor) => {
+    await runGraphAction('Rebase onto', refName, anchor, async (task) => {
+      const snapshot = captureSnapshot(get())
+      const predicted = predictRebase(snapshot.historyWindow?.rows ?? [], snapshot.refs, refName)
+      applyOptimisticRewrite(set, snapshot, predicted, undefined, !!anchor)
+      const result = await task.request((id, progress) => rebaseRefApi(id, refName, progress), () => set(snapshot))
+      await refreshHistoryEdit(task, result.headSha, predicted, 0, anchor)
+    })
   },
 
   abortInProgressOperation: async (operation) => {
@@ -2266,7 +2120,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
     }
   },
 
-  dismissCheckoutOutput: () => set({ checkoutOutput: null }),
+  dismissActionOutput: () => set({ actionOutput: null }),
 
   checkoutSha: async (sha, { refName, anchor } = {}) => {
     const { repoPath, pendingMutation } = get()
@@ -2284,7 +2138,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
     set({
       pendingMutation: true,
       pendingCheckout: true,
-      checkoutOutput: { target, anchor, status: 'running', text: '' },
+      actionOutput: { label: 'Checkout', target, anchor, status: 'running', text: '' },
       worktreeChanges: snapshot.worktreeChanges
         ? predictWorktreeAfterCheckout(snapshot.worktreeChanges, sha, branch)
         : null,
@@ -2298,8 +2152,8 @@ export const useAppStore = create<AppState>((baseSet, get) => {
 
     const onProgress = (event: GitCommandEvent) => {
       if (!sameRepo()) return
-      set(({ checkoutOutput }) => checkoutOutput ? {
-        checkoutOutput: { ...checkoutOutput, text: appendCheckoutOutput(checkoutOutput.text, event) },
+      set(({ actionOutput }) => actionOutput ? {
+        actionOutput: { ...actionOutput, text: appendActionOutput(actionOutput.text, event) },
       } : {})
     }
     const reopen = async () => {
@@ -2315,7 +2169,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
         await checkoutApi(repoId, target, onProgress)
       } catch (err) {
         // Only a missing session at admission proves that Git never started.
-        if (!(err instanceof Error && 'code' in err && err.code === 'NOT_FOUND' && isSessionError(err))) throw err
+        if (!isMissingGitSession(err)) throw err
         await reopen()
         if (!sameRepo()) return
         await checkoutApi(repoId, target, onProgress)
@@ -2325,19 +2179,19 @@ export const useAppStore = create<AppState>((baseSet, get) => {
     }
     if (!sameRepo()) return
 
-    const failedStatus = failure instanceof CheckoutResultUnknownError ? 'unconfirmed' : 'failed'
-    set(({ checkoutOutput }) => checkoutOutput ? {
-      checkoutOutput: {
-        ...checkoutOutput,
+    const failedStatus = failure instanceof GitResultUnknownError ? 'unconfirmed' : 'failed'
+    set(({ actionOutput }) => actionOutput ? {
+      actionOutput: {
+        ...actionOutput,
         status: failure ? failedStatus : 'refreshing',
-        text: failure ? appendCheckoutLine(checkoutOutput.text, failure.message) : checkoutOutput.text,
+        text: failure ? appendActionLine(actionOutput.text, failure.message) : actionOutput.text,
       },
     } : {})
 
     try {
       // Even a failed stash pop may leave HEAD on the new branch. Read the
       // actual worktree, keeping deep history and the user's scroll position.
-      if (failure instanceof CheckoutResultUnknownError) await reopen()
+      if (failure instanceof GitResultUnknownError) await reopen()
       if (!sameRepo()) return
       const normalize = get().normalizeAcrossWorktrees
       const [[refs, hist], changes, worktrees, worktreeGraphStates, stashes] = await withTimeout(Promise.all([
@@ -2364,7 +2218,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
         }),
         pendingMutation: false,
         pendingCheckout: false,
-        checkoutOutput: s.checkoutOutput && { ...s.checkoutOutput, status: failure ? failedStatus : 'succeeded' },
+        actionOutput: s.actionOutput && { ...s.actionOutput, status: failure ? failedStatus : 'succeeded' },
         graphAnimationSuppressToken: predicted && !failure
           ? s.graphAnimationSuppressToken + 1
           : s.graphAnimationSuppressToken,
@@ -2384,14 +2238,14 @@ export const useAppStore = create<AppState>((baseSet, get) => {
     } catch (err) {
       if (!sameRepo()) return
       const message = `Could not refresh the graph: ${err instanceof Error ? err.message : String(err)}`
-      set(({ checkoutOutput }) => ({
+      set(({ actionOutput }) => ({
         ...(failure && snapshot),
         pendingMutation: false,
         pendingCheckout: false,
-        checkoutOutput: checkoutOutput && {
-          ...checkoutOutput,
+        actionOutput: actionOutput && {
+          ...actionOutput,
           status: failure ? failedStatus : 'refresh-failed',
-          text: appendCheckoutLine(checkoutOutput.text, message),
+          text: appendActionLine(actionOutput.text, message),
         },
       }))
       if (!failure) throw new Error(message)
@@ -2400,3 +2254,8 @@ export const useAppStore = create<AppState>((baseSet, get) => {
   },
   }
 })
+
+export function reportActionError(anchor: ActionAnchor | undefined, title: string, error: unknown): void {
+  const { actionOutput, showError } = useAppStore.getState()
+  if (!anchor || actionOutput?.anchor !== anchor || actionOutput.status === 'running') showError(title, error)
+}

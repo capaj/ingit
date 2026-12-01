@@ -9,7 +9,7 @@ import type {
   ReflogResponse,
 } from '@ingit/rpc-contract'
 import type { GraphModel } from '../components/graph-canvas/graph-model'
-import type { CheckoutAnchor, CheckoutOutput } from '../checkout-output'
+import type { ActionAnchor, ActionOutput } from '../action-output'
 
 export const REFLOG_PAGE_SIZE = 300
 
@@ -59,8 +59,8 @@ export interface GraphSlice {
   pendingMutation: boolean
   /** Keeps the migrating worktree node visible and dimmed during checkout. */
   pendingCheckout: boolean
-  checkoutOutput: CheckoutOutput | null
-  dismissCheckoutOutput: () => void
+  actionOutput: ActionOutput | null
+  dismissActionOutput: () => void
   /** Suppresses a duplicate animation when authoritative data matches a prediction. */
   graphAnimationSuppressToken: number
 
@@ -76,16 +76,17 @@ export interface GraphSlice {
     refName: string,
     sha: string,
     force?: boolean,
+    anchor?: ActionAnchor,
   ) => Promise<void>
-  performCommitAction: (action: CommitActionKind, sha: string, message?: string) => Promise<void>
-  performMergeRef: (refName: string) => Promise<void>
-  performRebaseRef: (refName: string) => Promise<void>
-  checkoutSha: (sha: string, options?: { refName?: string; anchor?: CheckoutAnchor }) => Promise<void>
+  performCommitAction: (action: CommitActionKind, sha: string, message?: string, anchor?: ActionAnchor) => Promise<void>
+  performMergeRef: (refName: string, anchor?: ActionAnchor) => Promise<void>
+  performRebaseRef: (refName: string, anchor?: ActionAnchor) => Promise<void>
+  checkoutSha: (sha: string, options?: { refName?: string; anchor?: ActionAnchor }) => Promise<void>
   fetchCommitCIStatusesIfNeeded: (shas: string[]) => void
   watchCommitCIStatus: (sha: string) => void
   loadReflog: () => Promise<void>
   loadMoreReflog: () => Promise<void>
-  recoverBranch: (branchName: string, sha: string) => Promise<void>
+  recoverBranch: (branchName: string, sha: string, anchor?: ActionAnchor) => Promise<void>
 }
 
 export type GraphSliceState = Omit<
@@ -102,7 +103,7 @@ export type GraphSliceState = Omit<
   | 'performMergeRef'
   | 'performRebaseRef'
   | 'checkoutSha'
-  | 'dismissCheckoutOutput'
+  | 'dismissActionOutput'
   | 'fetchCommitCIStatusesIfNeeded'
   | 'watchCommitCIStatus'
   | 'loadReflog'
@@ -131,7 +132,7 @@ export function createGraphSliceState(): GraphSliceState {
     commitCIStatus: {},
     pendingMutation: false,
     pendingCheckout: false,
-    checkoutOutput: null,
+    actionOutput: null,
     graphAnimationSuppressToken: 0,
   }
 }
