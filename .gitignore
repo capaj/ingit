@@ -6,3 +6,5 @@ dist
 zig-out
 release
 native-dist
+libziggit.*
+ziggit.dll

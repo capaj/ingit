@@ -71,7 +71,7 @@ jobs:
             esac
             echo "::group::zig build $id ($triple)"
             rm -rf zig-out
-            zig build -Doptimize=ReleaseFast -Dtarget="$triple"
+            zig build -Doptimize=ReleaseFast -Dtarget="$triple" -Dcpu=baseline
             mkdir -p "native-dist/$id"
             cp "zig-out/lib/libziggit.$ext" "native-dist/$id/"
             echo "::endgroup::"

@@ -113,21 +113,29 @@ async function buildTarget(target: Target): Promise<void> {
   cpSync(CLIENT_DIST, join(pkgDir, 'client'), { recursive: true })
 
   // Ship the optional native git accelerator where one is supported. CI
-  // cross-builds it into native-dist/<id>/; local builds can use the committed
-  // host library. Windows intentionally uses the Git subprocess fallback.
+  // cross-builds it into native-dist/<id>/; local builds can use a locally
+  // built host library (`bun run --filter @ingit/git-core build:native`).
+  // Windows intentionally uses the Git subprocess fallback.
+  let hasNativeLib = false
   if (target.nativeLib) {
     const perTargetLib = join(GIT_CORE_DIR, 'native-dist', target.id, target.nativeLib)
-    const fallbackLib = join(GIT_CORE_DIR, target.nativeLib)
-    const libSrc = existsSync(perTargetLib) ? perTargetLib : fallbackLib
-    if (existsSync(libSrc)) {
+    const isHostTarget = target.os === process.platform && target.cpu === process.arch
+    const hostLib = join(GIT_CORE_DIR, target.nativeLib)
+    const libSrc = existsSync(perTargetLib)
+      ? perTargetLib
+      : isHostTarget && existsSync(hostLib)
+        ? hostLib
+        : null
+    if (libSrc) {
       cpSync(libSrc, join(pkgDir, target.nativeLib))
+      hasNativeLib = true
     } else {
       console.warn(`  ! native lib ${target.nativeLib} not found — ${target.id} will use git subprocesses`)
     }
   }
 
   const files = [target.binaryName, 'client']
-  if (target.nativeLib) files.push(target.nativeLib)
+  if (hasNativeLib && target.nativeLib) files.push(target.nativeLib)
 
   writePackageJson(pkgDir, {
     name: `@ingit/cli-${target.id}`,
