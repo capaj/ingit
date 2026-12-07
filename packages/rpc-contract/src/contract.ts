@@ -62,6 +62,7 @@ export const WorktreeSummary = z.object({
 
 const WorktreeCleanupCandidate = WorktreeSummary.extend({
   registeredAt: z.number().nullable(),
+  dirty: z.boolean(),
   blockedReason: z.string().nullable(),
 })
 
@@ -441,6 +442,8 @@ export const contract = {
       path: z.string(),
       moveCurrentBranchToMain: z.boolean().optional(),
       expectedWorktree: ExpectedWorktree.optional(),
+      allowUncommittedChanges: z.boolean().optional(),
+      moveToTrash: z.boolean().optional(),
     }))
     .output(z.object({
       ok: z.boolean(),

@@ -7,7 +7,7 @@ import {
   RepoSession,
   type RemoveWorktreeResult,
 } from '@ingit/git-core'
-import type { ExpectedWorktree, OpenRepoResponse } from '@ingit/rpc-contract'
+import type { ExpectedWorktree, OpenRepoResponse, WorktreeCleanupRemoval } from '@ingit/rpc-contract'
 import { RecentReposStore } from './recent-repos-store.js'
 
 function expandTilde(p: string): string {
@@ -83,6 +83,7 @@ export class SessionManager {
     path: string,
     moveCurrentBranchToMain = false,
     expectedWorktree?: ExpectedWorktree,
+    cleanup: WorktreeCleanupRemoval = {},
   ): Promise<RemoveWorktreeResult> {
     const session = this.sessions.get(repoId)
     if (!session) throw new Error(`No session found for repoId: ${repoId}`)
@@ -90,7 +91,9 @@ export class SessionManager {
       other !== session && resolve(other.rootPath) === resolve(path))
 
     try {
-      const result = await session.removeWorktree(path, { moveCurrentBranchToMain, expectedWorktree, linkedSession })
+      const result = await session.removeWorktree(path, {
+        ...cleanup, moveCurrentBranchToMain, expectedWorktree, linkedSession,
+      })
 
       if (result.nextWorktreePath) {
         // The current session points at a directory that no longer exists. A

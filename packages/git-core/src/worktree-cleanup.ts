@@ -31,6 +31,7 @@ export async function inspectWorktreeForCleanup(
 ): Promise<WorktreeCleanupCandidate> {
   let blockedReason = protectedReason(worktree, worktrees)
   let registeredAt: number | null = null
+  let dirty = false
   try {
     registeredAt = await registrationTime(worktree.path)
     if (!blockedReason) {
@@ -38,13 +39,13 @@ export async function inspectWorktreeForCleanup(
         '--no-optional-locks', 'status', '--porcelain=v1', '-z',
         '--untracked-files=normal', '--ignore-submodules=none',
       ], worktree.path, { signal })
-      if (stdout) blockedReason = 'Uncommitted changes'
+      dirty = stdout !== ''
     }
   } catch {
     signal?.throwIfAborted()
     blockedReason ??= 'Could not inspect checkout'
   }
-  return { ...worktree, registeredAt, blockedReason }
+  return { ...worktree, registeredAt, dirty, blockedReason }
 }
 
 export async function getWorktreeCleanupCandidates(worktrees: WorktreeSummary[], signal?: AbortSignal) {

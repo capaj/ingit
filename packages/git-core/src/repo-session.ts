@@ -12,6 +12,7 @@ import type {
   CommitFileDiffResponse,
   WorktreeSummary,
   ExpectedWorktree,
+  WorktreeCleanupRemoval,
   WorktreeGraphState,
   RemoteSummary,
   StashSummary,
@@ -21,6 +22,7 @@ import type {
 } from '@ingit/rpc-contract'
 import { runGit, GitCommandError, isNonFastForwardPushRejection, type GitRunOptions } from './git-command.js'
 import { GitCommandScheduler } from './scheduler.js'
+import { moveToTrash } from './trash.js'
 import { CatFileProcess } from './cat-file-process.js'
 import { CommitHydrator } from './hydrator.js'
 import { parseRefs } from './parsers/ref-parser.js'
@@ -54,9 +56,10 @@ export interface ResolvedRef {
   remoteBranch?: string
 }
 
-export interface RemoveWorktreeOptions {
+export interface RemoveWorktreeOptions extends WorktreeCleanupRemoval {
   /** Move a currently-open linked worktree's branch to the main worktree first. */
   moveCurrentBranchToMain?: boolean
+  /** The state the cleanup preview showed. The cleanup-only options require it. */
   expectedWorktree?: ExpectedWorktree
   /** Cached session whose Git processes hold the linked directory open on Windows. */
   linkedSession?: RepoSession
@@ -425,9 +428,15 @@ export class RepoSession {
     const target = worktrees.find((worktree) => resolve(worktree.path) === requestedPath)
 
     if (!target) throw new Error(`Worktree is not registered: ${path}`)
+    if ((options.allowUncommittedChanges || options.moveToTrash) && !options.expectedWorktree) {
+      throw new Error('Only a reviewed cleanup can discard changes or move a worktree to the trash')
+    }
     if (options.expectedWorktree) {
       const current = await inspectWorktreeForCleanup(target, worktrees)
       if (current.blockedReason) throw new Error(current.blockedReason)
+      if (current.dirty && !options.allowUncommittedChanges) {
+        throw new Error('Uncommitted changes appeared since the preview. Refresh to review it again.')
+      }
       const expected = options.expectedWorktree
       if (current.registeredAt !== expected.registeredAt || current.headSha !== expected.headSha
         || current.branchRef !== expected.branchRef) {
@@ -439,10 +448,22 @@ export class RepoSession {
       if (options.linkedSession && resolve(options.linkedSession.rootPath) === requestedPath) {
         await options.linkedSession.closeForWorktreeRemoval()
       }
+      if (options.moveToTrash) {
+        await moveToTrash(target.path)
+        // With its directory gone, this only deletes the checkout's private Git directory.
+        try {
+          await runGit(['worktree', 'remove', target.path], this.rootPath)
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : String(err)
+          throw new Error(`Moved ${target.path} to the trash, but Git could not unregister it. Run git worktree prune.\n${detail}`)
+        }
+        return { worktrees: await this.getWorktrees() }
+      }
       // Keep Git's final cleanliness check consistent with the cleanup preview.
       const args = options.expectedWorktree ? ['-c', 'status.showUntrackedFiles=normal'] : []
+      const force = options.allowUncommittedChanges ? ['--force'] : []
       // Large ignored directories can take minutes to delete on a hard drive.
-      await runGit([...args, 'worktree', 'remove', target.path], this.rootPath, { timeout: 0 })
+      await runGit([...args, 'worktree', 'remove', ...force, target.path], this.rootPath, { timeout: 0 })
       return { worktrees: await this.getWorktrees() }
     }
 

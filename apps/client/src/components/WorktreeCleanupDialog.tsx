@@ -6,6 +6,18 @@ import { worktreeDisplayName } from '../worktrees'
 import './worktree-cleanup.css'
 
 const DAY = 86_400_000
+const AGE_PRESETS = [['0', 'Any age'], ['7', 'Older than 1 week'], ['21', 'Older than 3 weeks']] as const
+const REMOVAL_KEY = 'worktreeCleanupRemoval'
+
+type Removal = 'trash' | 'delete'
+
+function savedRemoval(): Removal {
+  try { return localStorage.getItem(REMOVAL_KEY) === 'delete' ? 'delete' : 'trash' } catch { return 'trash' }
+}
+
+function plural(count: number, noun: string) {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`
+}
 
 function formatBytes(bytes: number): string {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
@@ -48,12 +60,14 @@ export function WorktreeCleanupButton({ repoId, disabled }: { repoId: string; di
 function WorktreeCleanupDialog({ repoId, onClose }: { repoId: string; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const selectAll = useRef<HTMLInputElement>(null)
+  const daysInput = useRef<HTMLInputElement>(null)
   const [revision, setRevision] = useState(0)
   const [candidates, setCandidates] = useState<WorktreeCleanupCandidate[] | null>(null)
   const [loadError, setLoadError] = useState('')
   const [now, setNow] = useState(Date.now)
-  const [age, setAge] = useState('0')
-  const [customDays, setCustomDays] = useState('30')
+  const [daysText, setDaysText] = useState('0')
+  const [customAge, setCustomAge] = useState(false)
+  const [removal, setRemoval] = useState(savedRemoval)
   const [selected, setSelected] = useState(new Set<string>())
   const [estimate, setEstimate] = useState<{ selection: Set<string>; bytes?: number; error?: string } | null>(null)
   const [progress, setProgress] = useState('')
@@ -91,12 +105,16 @@ function WorktreeCleanupDialog({ repoId, onClose }: { repoId: string; onClose: (
     return () => { clearTimeout(timer); controller.abort() }
   }, [repoId, selected])
 
-  const days = Number(age === 'custom' ? customDays : age)
-  const validAge = age !== 'custom' || (Number.isSafeInteger(days) && days > 0)
-  const visible = (candidates ?? []).filter((row) => validAge && (age === '0'
+  const days = Number(daysText)
+  const validAge = daysText.trim() !== '' && Number.isSafeInteger(days) && days >= 0
+  const agePreset = !customAge && AGE_PRESETS.some(([value]) => value === daysText) ? daysText : 'custom'
+  const visible = (candidates ?? []).filter((row) => validAge && (days === 0
     || (row.registeredAt !== null && row.registeredAt < now - days * DAY)))
   const eligible = visible.filter((row) => !row.blockedReason)
-  const allChecked = eligible.length > 0 && selected.size === eligible.length
+  // Select all never picks a checkout whose changes the removal would take with it.
+  const clean = eligible.filter((row) => !row.dirty)
+  const allChecked = clean.length > 0 && clean.every((row) => selected.has(row.path))
+  const dirtySelected = eligible.filter((row) => row.dirty && selected.has(row.path)).length
   const currentEstimate = estimate?.selection === selected ? estimate : null
   const space = !selected.size ? '0 B' : !currentEstimate ? 'Estimating…'
     : currentEstimate.bytes === undefined ? 'Unavailable' : formatBytes(currentEstimate.bytes)
@@ -122,16 +140,17 @@ function WorktreeCleanupDialog({ repoId, onClose }: { repoId: string; onClose: (
   async function removeSelected() {
     if (progress || !selected.size || !currentEstimate) return
     const targets = eligible.filter((row) => selected.has(row.path))
+    const moveToTrash = removal === 'trash'
     const removed = new Set<string>()
     const failures = new Map<string, string>()
     setOutcome('')
     for (const [index, row] of targets.entries()) {
       if (useAppStore.getState().repoId !== repoId) return
-      setProgress(`Removing ${index + 1} of ${targets.length}…`)
+      setProgress(`${moveToTrash ? 'Moving' : 'Deleting'} ${index + 1} of ${targets.length}…`)
       try {
         const result = await removeWorktree(repoId, row.path, false, {
           registeredAt: row.registeredAt!, branchRef: row.branchRef, headSha: row.headSha,
-        })
+        }, { allowUncommittedChanges: row.dirty, moveToTrash })
         removed.add(row.path)
         if (useAppStore.getState().repoId === repoId) useAppStore.setState({ worktrees: result.worktrees })
       } catch (err) {
@@ -144,9 +163,10 @@ function WorktreeCleanupDialog({ repoId, onClose }: { repoId: string; onClose: (
     setProgress('')
     const noun = targets.length === 1 ? 'worktree' : 'worktrees'
     const freed = currentEstimate.bytes === undefined ? '' : ` About ${formatBytes(currentEstimate.bytes)} freed.`
-    setOutcome(failures.size
-      ? `Removed ${removed.size} of ${targets.length} ${noun}.`
-      : `Removed ${removed.size} ${noun}.${freed}`)
+    const count = failures.size ? `${removed.size} of ${targets.length}` : String(removed.size)
+    setOutcome(moveToTrash
+      ? `Moved ${count} ${noun} to the trash.`
+      : `Deleted ${count} ${noun}.${failures.size ? '' : freed}`)
     if (useAppStore.getState().repoId === repoId) void useAppStore.getState().reloadFromServer()
   }
 
@@ -158,27 +178,34 @@ function WorktreeCleanupDialog({ repoId, onClose }: { repoId: string; onClose: (
         <p>Remove selected checkout directories, including ignored files. Git keeps their branches.</p>
       </header>
       <div className="cleanup-filters">
-        <label>Age <select value={age} disabled={!!progress} onChange={(event) => {
-          setAge(event.target.value)
+        <label>Age <select value={agePreset} disabled={!!progress} onChange={(event) => {
+          const value = event.target.value
+          setCustomAge(value === 'custom')
+          if (value === 'custom') {
+            daysInput.current?.select()
+            return
+          }
+          setDaysText(value)
           setSelected(new Set())
         }}>
-          <option value="0">Any age</option>
-          <option value="7">Older than 1 week</option>
-          <option value="21">Older than 3 weeks</option>
+          {AGE_PRESETS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           <option value="custom">Custom age…</option>
         </select></label>
-        {age === 'custom' && <label>Older than <input type="number" aria-label="Minimum age in days"
-          min="1" step="1" value={customDays} disabled={!!progress} onChange={(event) => {
-            setCustomDays(event.target.value)
+        <label>Older than <input ref={daysInput} type="number" aria-label="Minimum age in days"
+          min="0" step="1" value={daysText} disabled={!!progress} onChange={(event) => {
+            setDaysText(event.target.value)
+            setCustomAge(false)
             setSelected(new Set())
-          }} /> days</label>}
+          }} /> days</label>
         <button type="button" className="cleanup-refresh" onClick={refresh}
           disabled={!!progress || (!candidates && !loadError)}>Refresh</button>
       </div>
       <div className="cleanup-list-heading">
-        <label><input ref={selectAll} type="checkbox" checked={allChecked} disabled={!eligible.length || !!progress}
-          onChange={() => setSelected(allChecked ? new Set() : new Set(eligible.map((row) => row.path)))} />
-          Select all{eligible.length > 0 && ` (${eligible.length})`}
+        <label title={clean.length < eligible.length ? 'Tick worktrees with uncommitted changes one by one' : undefined}>
+          <input ref={selectAll} type="checkbox" checked={allChecked} disabled={!clean.length || !!progress}
+            onChange={() => setSelected(allChecked ? new Set()
+              : new Set([...selected, ...clean.map((row) => row.path)]))} />
+          Select all{clean.length < eligible.length && ' clean'}{clean.length > 0 && ` (${clean.length})`}
         </label>
         <span title="When Git wrote this checkout’s .git link">Linked</span>
       </div>
@@ -188,7 +215,7 @@ function WorktreeCleanupDialog({ repoId, onClose }: { repoId: string; onClose: (
           : !validAge ? <p>Enter a whole number of days greater than zero.</p>
           : !visible.length ? <p>{candidates.length ? 'No worktrees match this age.' : 'No linked worktrees to clean up.'}</p>
           : visible.map((row) => (
-            <label key={row.path} className="cleanup-row" data-blocked={!!row.blockedReason}>
+            <label key={row.path} className="cleanup-row" data-blocked={!!row.blockedReason} data-dirty={row.dirty}>
               <input type="checkbox" aria-label={`Select ${worktreeDisplayName(row)} at ${row.path}`}
                 checked={selected.has(row.path)} disabled={!!row.blockedReason || !!progress}
                 onChange={(event) => {
@@ -200,7 +227,9 @@ function WorktreeCleanupDialog({ repoId, onClose }: { repoId: string; onClose: (
               <span className="cleanup-checkout">
                 <strong title={worktreeDisplayName(row)}>{worktreeDisplayName(row)}</strong>
                 <span className="cleanup-path" title={row.path}>{row.path}</span>
-                {row.blockedReason && <span className="cleanup-reason">{row.blockedReason}</span>}
+                {(row.blockedReason || row.dirty) && <span className="cleanup-reason">
+                  {row.blockedReason ?? 'Uncommitted changes'}
+                </span>}
               </span>
               <span className="cleanup-age" title={row.registeredAt === null ? undefined : new Date(row.registeredAt).toLocaleString()}>
                 {ageLabel(row.registeredAt, now)}
@@ -211,15 +240,30 @@ function WorktreeCleanupDialog({ repoId, onClose }: { repoId: string; onClose: (
       <footer>
         <div className="cleanup-summary" aria-live="polite">
           <span>{selected.size} selected</span>
-          <span>Estimated space to free <strong>{space}</strong></span>
+          <span>{removal === 'trash' ? 'Size to move to trash' : 'Estimated space to free'} <strong>{space}</strong></span>
         </div>
+        {dirtySelected > 0 && <p className="cleanup-warning" data-removal={removal}>
+          {plural(dirtySelected, 'selected worktree')} {dirtySelected === 1 ? 'has' : 'have'} uncommitted changes.
+          {removal === 'trash' ? ' You can restore them from the trash.' : ' Deleting permanently discards them.'}
+        </p>}
         {currentEstimate?.error && <p className="cleanup-error" role="alert">{currentEstimate.error}</p>}
         {outcome && <p role="status">{outcome}</p>}
         <div className="cleanup-actions">
+          <label className="cleanup-removal">Removal <select value={removal} disabled={!!progress}
+            onChange={(event) => {
+              const value = event.target.value as Removal
+              setRemoval(value)
+              try { localStorage.setItem(REMOVAL_KEY, value) } catch {}
+            }}>
+            <option value="trash">Move to trash</option>
+            <option value="delete">Delete permanently (rm -rf)</option>
+          </select></label>
           <button type="button" disabled={!!progress} onClick={dismiss}>Close</button>
-          <button type="button" className="cleanup-remove" disabled={!selected.size || !currentEstimate || !!progress}
-            onClick={() => { void removeSelected() }}>
-            {progress || (selected.size ? `Remove ${selected.size} worktree${selected.size === 1 ? '' : 's'}` : 'Remove selected')}
+          <button type="button" className="cleanup-remove" data-removal={removal}
+            disabled={!selected.size || !currentEstimate || !!progress} onClick={() => { void removeSelected() }}>
+            {progress || (removal === 'trash'
+              ? `Move ${selected.size ? plural(selected.size, 'worktree') : 'selected'} to trash`
+              : `Delete ${selected.size ? plural(selected.size, 'worktree') : 'selected'}`)}
           </button>
         </div>
       </footer>

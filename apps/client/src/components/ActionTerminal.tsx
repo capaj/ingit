@@ -1,9 +1,11 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ActionAnchor, ActionOutput } from '../action-output'
 import { useAppStore } from '../store'
 import './action-terminal.css'
 
 const TERMINAL_WIDTH = 352
+/** How long a successful action's output stays visible before the terminal closes itself. */
+const AUTO_CLOSE_MS = 1500
 const STATUS: Record<ActionOutput['status'], string> = {
   running: 'Running',
   refreshing: 'Refreshing graph…',
@@ -57,6 +59,19 @@ export function ActionTerminal({
   const panel = useRef<HTMLElement>(null)
   const log = useRef<HTMLPreElement>(null)
   const follow = useRef(true)
+  // Hovering or focusing the terminal keeps it open so the output can be read.
+  const [held, setHeld] = useState(false)
+  const succeeded = output?.status === 'succeeded'
+
+  useEffect(() => setHeld(false), [anchor])
+
+  useEffect(() => {
+    if (!succeeded || held || !anchor) return
+    const timer = setTimeout(() => {
+      if (useAppStore.getState().actionOutput?.anchor === anchor) dismiss()
+    }, AUTO_CLOSE_MS)
+    return () => clearTimeout(timer)
+  }, [succeeded, held, anchor, dismiss])
 
   useLayoutEffect(() => {
     follow.current = true
@@ -87,6 +102,12 @@ export function ActionTerminal({
           data-status={output.status}
           style={{ left: anchor.x, top: anchor.y, width: anchor.width, transform: `scale(${1 / zoom})` }}
           onClick={(event) => event.stopPropagation()}
+          onPointerEnter={() => setHeld(true)}
+          onPointerLeave={() => setHeld(false)}
+          onFocus={() => setHeld(true)}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setHeld(false)
+          }}
         >
           <header>
             <span className="action-prompt" aria-hidden="true">❯_</span>

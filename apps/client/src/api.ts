@@ -5,6 +5,7 @@ import type {
   GitCommandEvent,
   GitActionFailure,
   ExpectedWorktree,
+  WorktreeCleanupRemoval,
   HistoryQuery,
   InProgressOperationKind,
   PackageManagerInstallEvent,
@@ -131,8 +132,16 @@ export function estimateWorktreeCleanup(repoId: string, paths: string[], signal:
   return (ensureClient() as ContractRouterClient<typeof contract>).estimateWorktreeCleanup({ repoId, paths }, { signal })
 }
 
-export function removeWorktree(repoId: string, path: string, moveCurrentBranchToMain = false, expectedWorktree?: ExpectedWorktree) {
-  return (ensureClient() as ContractRouterClient<typeof contract>).removeWorktree({ repoId, path, moveCurrentBranchToMain, expectedWorktree })
+export function removeWorktree(
+  repoId: string,
+  path: string,
+  moveCurrentBranchToMain = false,
+  expectedWorktree?: ExpectedWorktree,
+  cleanup: WorktreeCleanupRemoval = {},
+) {
+  return (ensureClient() as ContractRouterClient<typeof contract>).removeWorktree({
+    repoId, path, moveCurrentBranchToMain, expectedWorktree, ...cleanup,
+  })
 }
 
 export function getStatus(repoId: string) {

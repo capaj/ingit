@@ -31,7 +31,7 @@ async function checkout(name: string, path = join(dir, name)) {
   return path
 }
 
-test('cleanup uses the checkout registration date and protects unavailable or dirty worktrees', async () => {
+test('cleanup uses the checkout registration date, flags dirty worktrees and protects unavailable ones', async () => {
   const old = await checkout('old')
   const today = await checkout('today')
   const dirty = await checkout('dirty')
@@ -47,10 +47,10 @@ test('cleanup uses the checkout registration date and protects unavailable or di
   const rows = await repo.getWorktreeCleanupCandidates()
   expect(rows.map((row) => row.path)).not.toContain(main)
   const rowAt = (path: string) => rows.find((row) => row.path === path)!
-  expect(rowAt(old)).toMatchObject({ registeredAt: +linkedAt, blockedReason: null })
+  expect(rowAt(old)).toMatchObject({ registeredAt: +linkedAt, dirty: false, blockedReason: null })
   expect(rowAt(today).headSha).toBe(rowAt(old).headSha)
   expect(rowAt(today).registeredAt).toBeGreaterThan(+linkedAt)
-  expect(rowAt(dirty).blockedReason).toBe('Uncommitted changes')
+  expect(rowAt(dirty)).toMatchObject({ dirty: true, blockedReason: null })
   expect(rowAt(locked).blockedReason).toContain('travel')
   expect(rowAt(missing)).toMatchObject({ registeredAt: null, blockedReason: 'Checkout missing' })
 
@@ -89,6 +89,58 @@ test('cleanup checks the reviewed checkout again and keeps the branch on success
   expect(worktrees.map((worktree) => worktree.path)).toEqual([main])
   expect((await runGit(['rev-parse', 'topic'], main)).stdout.trim()).toBe(row.headSha!)
 })
+
+test('a dirty worktree is removed only when the cleanup allows its uncommitted changes', async () => {
+  const path = await checkout('dirty')
+  await Bun.write(join(path, 'new-work'), 'keep')
+  const [row] = await repo.getWorktreeCleanupCandidates()
+  expect(row.dirty).toBe(true)
+  const expectedWorktree = { ...row, registeredAt: row.registeredAt! }
+  await expect(repo.removeWorktree(path, { allowUncommittedChanges: true })).rejects.toThrow('reviewed cleanup')
+  await expect(repo.removeWorktree(path, { expectedWorktree })).rejects.toThrow('Uncommitted changes')
+
+  const { worktrees } = await repo.removeWorktree(path, { expectedWorktree, allowUncommittedChanges: true })
+  expect(worktrees.map((worktree) => worktree.path)).toEqual([main])
+  expect(await Bun.file(join(path, 'new-work')).exists()).toBe(false)
+  expect((await runGit(['rev-parse', 'dirty'], main)).stdout.trim()).toBe(row.headSha!)
+})
+
+test.skipIf(process.platform === 'darwin' || process.platform === 'win32')(
+  'cleanup can move a worktree to the FreeDesktop trash and unregister it', async () => {
+    const dataHome = process.env.XDG_DATA_HOME
+    process.env.XDG_DATA_HOME = join(dir, 'data')
+    try {
+      const path = await checkout('trashed')
+      await mkdir(join(path, 'cache'))
+      await Bun.write(join(path, 'cache', 'ignored'), 'ignored')
+      await Bun.write(join(path, 'new-work'), 'keep')
+      const [row] = await repo.getWorktreeCleanupCandidates()
+      const { worktrees } = await repo.removeWorktree(path, {
+        expectedWorktree: { ...row, registeredAt: row.registeredAt! },
+        allowUncommittedChanges: true,
+        moveToTrash: true,
+      })
+      expect(worktrees.map((worktree) => worktree.path)).toEqual([main])
+      expect(await Bun.file(join(path, '.git')).exists()).toBe(false)
+      const trash = join(dir, 'data', 'Trash')
+      expect(await Bun.file(join(trash, 'files', 'trashed', 'new-work')).text()).toBe('keep')
+      expect(await Bun.file(join(trash, 'files', 'trashed', 'cache', 'ignored')).text()).toBe('ignored')
+      const info = await Bun.file(join(trash, 'info', 'trashed.trashinfo')).text()
+      expect(info).toContain(`Path=${path.split('/').map(encodeURIComponent).join('/')}\n`)
+      expect(info).toMatch(/DeletionDate=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\n/)
+      expect((await runGit(['rev-parse', 'trashed'], main)).stdout.trim()).toBe(row.headSha!)
+
+      // A second checkout with the same name gets its own trash entry.
+      const again = await checkout('trashed-again', join(dir, 'other', 'trashed'))
+      const [next] = await repo.getWorktreeCleanupCandidates()
+      await repo.removeWorktree(again, { expectedWorktree: { ...next, registeredAt: next.registeredAt! }, moveToTrash: true })
+      expect(await Bun.file(join(trash, 'info', 'trashed.2.trashinfo')).exists()).toBe(true)
+      expect(await Bun.file(join(trash, 'files', 'trashed.2', '.gitignore')).exists()).toBe(true)
+    } finally {
+      if (dataHome === undefined) delete process.env.XDG_DATA_HOME
+      else process.env.XDG_DATA_HOME = dataHome
+    }
+  })
 
 test('an ignored nested worktree cannot be removed by selecting its parent', async () => {
   const parent = await checkout('parent')

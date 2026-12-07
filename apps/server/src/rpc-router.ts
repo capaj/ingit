@@ -148,6 +148,7 @@ const procedures = {
       input.path,
       input.moveCurrentBranchToMain,
       input.expectedWorktree,
+      { allowUncommittedChanges: input.allowUncommittedChanges, moveToTrash: input.moveToTrash },
     ).catch(rethrowWithDetail)
     return { ok: true, ...result }
   }),

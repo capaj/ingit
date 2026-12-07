@@ -113,11 +113,21 @@ export interface WorktreeSummary {
 export interface WorktreeCleanupCandidate extends WorktreeSummary {
   /** Modification time of the checkout's .git link, in Unix milliseconds. */
   registeredAt: number | null
+  /** Tracked changes or untracked files that removal would discard. */
+  dirty: boolean
+  /** Why this checkout cannot be selected for cleanup at all. */
   blockedReason: string | null
 }
 
 export interface ExpectedWorktree extends Pick<WorktreeSummary, 'headSha' | 'branchRef'> {
   registeredAt: number
+}
+
+export interface WorktreeCleanupRemoval {
+  /** Remove the checkout although the preview showed uncommitted changes. */
+  allowUncommittedChanges?: boolean
+  /** Move the checkout to the desktop trash instead of deleting it. */
+  moveToTrash?: boolean
 }
 
 /** Lightweight dirty-state metadata used to render every linked worktree. */
