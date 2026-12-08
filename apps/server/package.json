@@ -23,14 +23,14 @@
     "@ingit/git-core": "*",
     "@ingit/graph-core": "*",
     "@ingit/rpc-contract": "*",
-    "@orpc/contract": "^1.16.1",
-    "@orpc/server": "^1.16.1",
-    "ws": "^8.22.1",
+    "@orpc/contract": "^1.17.3",
+    "@orpc/server": "^1.17.3",
+    "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.4",
-    "@types/node": "^26.6.6",
+    "@types/bun": "^1.4.5",
+    "@types/node": "^26.6.11",
     "@types/ws": "^8.18.2",
     "tsx": "^4.23.15"
   }

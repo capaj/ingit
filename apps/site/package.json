@@ -11,9 +11,9 @@
     "deploy": "bun run build && wrangler pages deploy --project-name ingit --branch main"
   },
   "dependencies": {
-    "astro": "^7.4.5"
+    "astro": "^7.4.14"
   },
   "devDependencies": {
-    "wrangler": "^4.156.2"
+    "wrangler": "^4.171.1"
   }
 }

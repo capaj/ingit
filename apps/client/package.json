@@ -12,20 +12,20 @@
     "@chenglou/pretext": "^1.0.0",
     "@ingit/graph-core": "*",
     "@ingit/rpc-contract": "*",
-    "@orpc/client": "^1.16.1",
+    "@orpc/client": "^1.17.3",
     "@react-spring/web": "^10.1.2",
-    "@speed-highlight/core": "^2.1.0",
+    "@speed-highlight/core": "^2.2.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-grab": "^0.2.0",
     "zod": "^4.6.7",
-    "zustand": "^5.0.16"
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.2.1",
+    "@vitejs/plugin-react": "^6.3.1",
     "typescript": "^7.0.2",
-    "vite": "^8.3.5"
+    "vite": "^8.4.1"
   }
 }

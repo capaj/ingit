@@ -16,7 +16,7 @@
     "build": "tsc"
   },
   "dependencies": {
-    "@orpc/contract": "^1.16.1",
+    "@orpc/contract": "^1.17.3",
     "zod": "^4.6.7"
   }
 }
