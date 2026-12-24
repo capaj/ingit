@@ -5,6 +5,3 @@ dist
 .zig-cache
 zig-out
 release
-native-dist
-libziggit.*
-ziggit.dll

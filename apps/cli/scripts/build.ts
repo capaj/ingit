@@ -10,7 +10,7 @@
  *   cli-win32-x64/          -> published as `@ingit/cli-win32-x64`
  *
  * Each platform package contains a self-contained binary (`bun build --compile`,
- * runtime embedded), the built client, and an optional native git accelerator.
+ * runtime embedded) and the built client.
  * The `@ingit/cli` package exposes the `ingit` command and picks the matching
  * platform package at runtime via optionalDependencies.
  *
@@ -27,7 +27,6 @@ const REPO_ROOT = resolve(import.meta.dir, '../../..')
 const CLI_DIR = resolve(import.meta.dir, '..')
 const RELEASE_DIR = join(CLI_DIR, 'release')
 const CLIENT_DIST = join(REPO_ROOT, 'apps/client/dist')
-const GIT_CORE_DIR = join(REPO_ROOT, 'packages/git-core')
 const REPOSITORY = {
   type: 'git',
   url: 'git+https://github.com/capaj/ingit.git',
@@ -44,15 +43,13 @@ interface Target {
   cpu: string
   bunTarget: string
   binaryName: string
-  /** Optional FFI accelerator. The Git subprocess implementation is the fallback. */
-  nativeLib?: string
 }
 
 const TARGETS: Target[] = [
-  { id: 'linux-x64', os: 'linux', cpu: 'x64', bunTarget: 'bun-linux-x64', binaryName: 'ingit', nativeLib: 'libziggit.so' },
-  { id: 'linux-arm64', os: 'linux', cpu: 'arm64', bunTarget: 'bun-linux-arm64', binaryName: 'ingit', nativeLib: 'libziggit.so' },
-  { id: 'darwin-x64', os: 'darwin', cpu: 'x64', bunTarget: 'bun-darwin-x64', binaryName: 'ingit', nativeLib: 'libziggit.dylib' },
-  { id: 'darwin-arm64', os: 'darwin', cpu: 'arm64', bunTarget: 'bun-darwin-arm64', binaryName: 'ingit', nativeLib: 'libziggit.dylib' },
+  { id: 'linux-x64', os: 'linux', cpu: 'x64', bunTarget: 'bun-linux-x64', binaryName: 'ingit' },
+  { id: 'linux-arm64', os: 'linux', cpu: 'arm64', bunTarget: 'bun-linux-arm64', binaryName: 'ingit' },
+  { id: 'darwin-x64', os: 'darwin', cpu: 'x64', bunTarget: 'bun-darwin-x64', binaryName: 'ingit' },
+  { id: 'darwin-arm64', os: 'darwin', cpu: 'arm64', bunTarget: 'bun-darwin-arm64', binaryName: 'ingit' },
   { id: 'win32-x64', os: 'win32', cpu: 'x64', bunTarget: 'bun-windows-x64', binaryName: 'ingit.exe' },
 ]
 
@@ -112,31 +109,6 @@ async function buildTarget(target: Target): Promise<void> {
   // Bundle the built client next to the binary.
   cpSync(CLIENT_DIST, join(pkgDir, 'client'), { recursive: true })
 
-  // Ship the optional native git accelerator where one is supported. CI
-  // cross-builds it into native-dist/<id>/; local builds can use a locally
-  // built host library (`bun run --filter @ingit/git-core build:native`).
-  // Windows intentionally uses the Git subprocess fallback.
-  let hasNativeLib = false
-  if (target.nativeLib) {
-    const perTargetLib = join(GIT_CORE_DIR, 'native-dist', target.id, target.nativeLib)
-    const isHostTarget = target.os === process.platform && target.cpu === process.arch
-    const hostLib = join(GIT_CORE_DIR, target.nativeLib)
-    const libSrc = existsSync(perTargetLib)
-      ? perTargetLib
-      : isHostTarget && existsSync(hostLib)
-        ? hostLib
-        : null
-    if (libSrc) {
-      cpSync(libSrc, join(pkgDir, target.nativeLib))
-      hasNativeLib = true
-    } else {
-      console.warn(`  ! native lib ${target.nativeLib} not found — ${target.id} will use git subprocesses`)
-    }
-  }
-
-  const files = [target.binaryName, 'client']
-  if (hasNativeLib && target.nativeLib) files.push(target.nativeLib)
-
   writePackageJson(pkgDir, {
     name: `@ingit/cli-${target.id}`,
     version: VERSION,
@@ -145,7 +117,7 @@ async function buildTarget(target: Target): Promise<void> {
     cpu: [target.cpu],
     license: 'MIT',
     repository: REPOSITORY,
-    files,
+    files: [target.binaryName, 'client'],
     publishConfig: PUBLISH_CONFIG,
   })
 

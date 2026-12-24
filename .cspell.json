@@ -7,7 +7,6 @@
         "Reflog",
         "topo",
         "unstages",
-        "Worktree",
-        "ziggit"
+        "Worktree"
     ]
 }

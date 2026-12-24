@@ -34,7 +34,6 @@ import { parseWorktreeList } from './parsers/worktree-list-parser.js'
 import { estimateWorktreeCleanup, getWorktreeCleanupCandidates, inspectWorktreeForCleanup } from './worktree-cleanup.js'
 import { streamCommitLineStats, streamRevList, streamRevListWithMeta } from './parsers/rev-list-parser.js'
 import type { RevListEntry, RevListEntryWithMeta } from './parsers/rev-list-parser.js'
-import { ZiggitRepo } from './ziggit-ffi.js'
 import {
   createImagePreview,
   IMAGE_PREVIEW_MAX_BYTES,
@@ -80,7 +79,6 @@ export class RepoSession {
   readonly scheduler: GitCommandScheduler
   readonly catFile: CatFileProcess
   private readonly hydrator: CommitHydrator
-  private readonly ziggit: ZiggitRepo | null
   private readonly forcePushEligibleBranches = new Map<string, string>()
   private readonly lineStats = new Map<string, { additions: number; deletions: number }>()
   private inProgressRebaseBranch: string | null = null
@@ -95,7 +93,6 @@ export class RepoSession {
     githubUrl: string | null,
     scheduler: GitCommandScheduler,
     catFile: CatFileProcess,
-    ziggit: ZiggitRepo | null,
   ) {
     this.repoId = repoId
     this.rootPath = rootPath
@@ -105,11 +102,10 @@ export class RepoSession {
     this.scheduler = scheduler
     this.catFile = catFile
     this.hydrator = new CommitHydrator(catFile)
-    this.ziggit = ziggit
   }
 
   static async open(repoPath: string, options: { repoId?: string } = {}): Promise<RepoSession> {
-    // Validate and resolve root path (no ziggit equivalent for --show-toplevel)
+    // Validate and resolve root path
     const { stdout: toplevel } = await runGit(
       ['rev-parse', '--show-toplevel'],
       repoPath,
@@ -122,21 +118,10 @@ export class RepoSession {
     )
     const gitDir = gitDirOut.trim()
 
-    // Prefer the ziggit FFI accelerator where it is available. Windows and
-    // packages without a matching native library use regular git subprocesses.
-    let ziggit: ZiggitRepo | null = null
-    let headSha: string
-    try {
-      ziggit = new ZiggitRepo(rootPath)
-      headSha = ziggit.revParseHeadFast()
-    } catch {
-      try { ziggit?.close() } catch { /* ignore a broken native library */ }
-      ziggit = null
-      const { stdout } = await runGit(['rev-parse', 'HEAD'], rootPath)
-      headSha = stdout.trim()
-    }
+    const { stdout: headOut } = await runGit(['rev-parse', 'HEAD'], rootPath)
+    const headSha = headOut.trim()
 
-    // Determine if HEAD is symbolic or detached (no ziggit equivalent)
+    // Determine if HEAD is symbolic or detached
     let headRefName: string | undefined
     let headKind: 'symbolic' | 'detached' = 'detached'
 
@@ -161,27 +146,13 @@ export class RepoSession {
     }
 
     // Resolve GitHub URL from origin remote.
-    // Try ziggit FFI first; fall back to `git remote get-url` if the FFI errors
-    // (the FFI has been observed to return code -1 on some repos).
     let githubUrl: string | null = null
     let raw: string | null = null
-    let source = ziggit ? 'ffi' : 'git-subprocess'
-    if (ziggit) {
-      try {
-        raw = ziggit.remoteGetUrl('origin').trim()
-      } catch {
-        raw = null
-      }
-    }
-    if (raw === null) {
-      source = 'git-subprocess'
-      try {
-        const { stdout } = await runGit(['remote', 'get-url', 'origin'], rootPath)
-        raw = stdout.trim()
-      } catch {
-        raw = null
-        source = 'failed'
-      }
+    try {
+      const { stdout } = await runGit(['remote', 'get-url', 'origin'], rootPath)
+      raw = stdout.trim()
+    } catch {
+      // no origin remote — expected
     }
     if (raw) {
       const sshMatch = raw.match(/git@github\.com:(.+?)(?:\.git)?$/)
@@ -189,13 +160,13 @@ export class RepoSession {
       if (sshMatch) githubUrl = `https://github.com/${sshMatch[1]}`
       else if (httpsMatch) githubUrl = `https://github.com/${httpsMatch[1]}`
     }
-    console.log('[RepoSession.open]', rootPath, 'source:', source, 'raw:', JSON.stringify(raw), '→ githubUrl:', githubUrl)
+    console.log('[RepoSession.open]', rootPath, 'origin:', JSON.stringify(raw), '→ githubUrl:', githubUrl)
 
     const repoId = options.repoId ?? randomBytes(4).toString('hex')
     const scheduler = new GitCommandScheduler(rootPath)
     const catFile = new CatFileProcess(rootPath)
 
-    return new RepoSession(repoId, rootPath, gitDir, head, githubUrl, scheduler, catFile, ziggit)
+    return new RepoSession(repoId, rootPath, gitDir, head, githubUrl, scheduler, catFile)
   }
 
   private async isAncestor(ancestorSha: string, descendantSha: string): Promise<boolean> {
@@ -555,7 +526,6 @@ export class RepoSession {
   private async closeForWorktreeRemoval(): Promise<void> {
     if (this.closed) return
     this.closed = true
-    this.ziggit?.close()
     await this.catFile.closeAndWait()
   }
 
@@ -1155,7 +1125,6 @@ export class RepoSession {
         switched = true
         await runGit(['branch', `--set-upstream-to=${ref}`, localBranchName], this.rootPath, options)
       } else {
-        // Use git CLI — ziggit FFI only does tree checkout without switching HEAD.
         // The worktree is clean while the auto-stash is held, so checkout can
         // switch branches even when the user originally had staged files.
         await runGit([
@@ -1568,7 +1537,6 @@ export class RepoSession {
   }
 
   async push(ref: string, remote = 'origin', force = false): Promise<string> {
-    // No ziggit C-API for push yet — use git CLI.
     // `--force-with-lease` overwrites a rewritten branch (e.g. right after a
     // rebase) but still refuses if the remote moved in a way we haven't fetched,
     // so it won't clobber someone else's commits.
@@ -1769,6 +1737,5 @@ export class RepoSession {
     if (this.closed) return
     this.closed = true
     this.catFile.close()
-    this.ziggit?.close()
   }
 }

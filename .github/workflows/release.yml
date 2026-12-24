@@ -12,7 +12,6 @@ permissions:
 
 env:
   BUN_VERSION: "1.4.0"
-  ZIG_VERSION: "0.16.0"
 
 jobs:
   build:
@@ -24,16 +23,12 @@ jobs:
           - id: linux
             os: ubuntu-latest
             targets: "linux-x64 linux-arm64"
-            native: true
           - id: darwin
-            # Zig 0.14.x cannot link Darwin artifacts reliably on macOS 26/Xcode 26.
             os: macos-15
             targets: "darwin-x64 darwin-arm64"
-            native: true
           - id: windows
             os: windows-latest
             targets: "win32-x64"
-            native: false
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -42,41 +37,14 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
-      - uses: mlugg/setup-zig@v2
-        if: matrix.native
-        with:
-          version: ${{ env.ZIG_VERSION }}
-
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Test Windows process and git fallbacks
+      - name: Test Windows process detection and git commands
         if: matrix.id == 'windows'
         run: |
           bun test apps/server/test/windows-processes.test.ts apps/server/test/agent-sessions.test.ts
           bun test packages/git-core/src/repo-session.test.ts packages/git-core/src/repo-session-staging.test.ts -t "starts on main|unstaged diff of an untracked file"
-
-      - name: Build native libraries (per target)
-        if: matrix.native
-        working-directory: packages/git-core
-        run: |
-          set -euo pipefail
-          zig test native/ziggit.zig -lc
-          for id in ${{ matrix.targets }}; do
-            case "$id" in
-              linux-x64)    triple=x86_64-linux-gnu;  ext=so;;
-              linux-arm64)  triple=aarch64-linux-gnu; ext=so;;
-              darwin-x64)   triple=x86_64-macos;      ext=dylib;;
-              darwin-arm64) triple=aarch64-macos;     ext=dylib;;
-              *) echo "unknown target $id" >&2; exit 1;;
-            esac
-            echo "::group::zig build $id ($triple)"
-            rm -rf zig-out
-            zig build -Doptimize=ReleaseFast -Dtarget="$triple" -Dcpu=baseline
-            mkdir -p "native-dist/$id"
-            cp "zig-out/lib/libziggit.$ext" "native-dist/$id/"
-            echo "::endgroup::"
-          done
 
       - name: Build packages
         working-directory: apps/cli

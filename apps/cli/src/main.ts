@@ -5,8 +5,8 @@
  * `bun build --compile` (the bun runtime is embedded, so end users need no
  * bun/node install). It also runs directly in dev via `bun apps/cli/src/main.ts`.
  *
- * It locates the bundled assets (built client + native git library), points the
- * server at them via env vars, starts the server and opens the browser.
+ * It locates the bundled client, points the server at it via an env var, starts
+ * the server and opens the browser.
  */
 import { dirname, join, resolve, isAbsolute } from 'node:path'
 import { existsSync, statSync } from 'node:fs'
@@ -81,53 +81,20 @@ Options:
   -h, --help        Show this help and exit.
 `
 
-function nativeLibFilename(): string | null {
-  switch (process.platform) {
-    case 'darwin':
-      return 'libziggit.dylib'
-    case 'linux':
-      return 'libziggit.so'
-    case 'win32':
-      // The native accelerator currently uses POSIX shell semantics. Windows
-      // uses git subprocesses instead.
-      return null
-    default:
-      return null
-  }
-}
-
 /**
  * In a compiled standalone binary `process.execPath` is the binary itself; in
  * dev it's the `bun` (or `node`) executable. This distinguishes the two so we
- * can resolve assets relative to the binary vs. relative to the repo.
+ * can resolve the client relative to the binary vs. relative to the repo.
  */
 function isCompiledBinary(): boolean {
   return !/[\\/](bun|node)(\.exe)?$/i.test(process.execPath)
 }
 
-interface AssetPaths {
-  clientDist: string
-  nativeLib: string | null
-}
-
-function resolveAssets(): AssetPaths {
-  const libName = nativeLibFilename()
-
-  if (isCompiledBinary()) {
-    // Platform package layout: <dir>/ingit[.exe], <dir>/client/**, <dir>/libziggit.*
-    const baseDir = dirname(process.execPath)
-    return {
-      clientDist: join(baseDir, 'client'),
-      nativeLib: libName ? join(baseDir, libName) : null,
-    }
-  }
-
+function resolveClientDist(): string {
+  // Platform package layout: <dir>/ingit[.exe], <dir>/client/**
+  if (isCompiledBinary()) return join(dirname(process.execPath), 'client')
   // Dev: running from apps/cli/src
-  const repoRoot = resolve(import.meta.dir, '../../..')
-  return {
-    clientDist: join(repoRoot, 'apps/client/dist'),
-    nativeLib: libName ? join(repoRoot, 'packages/git-core', libName) : null,
-  }
+  return resolve(import.meta.dir, '../../client/dist')
 }
 
 async function openBrowser(url: string): Promise<void> {
@@ -182,14 +149,8 @@ async function main(): Promise<void> {
     await stopRunningIngit(running)
   }
 
-  const assets = resolveAssets()
-
-  // Point the server at the bundled assets. Must happen before importing the
-  // server, because git-core reads INGIT_ZIGGIT_LIB at module load time.
-  process.env.INGIT_CLIENT_DIST = assets.clientDist
-  if (assets.nativeLib && existsSync(assets.nativeLib)) {
-    process.env.INGIT_ZIGGIT_LIB = assets.nativeLib
-  }
+  // Must happen before importing the server, which reads it at module load time.
+  process.env.INGIT_CLIENT_DIST = resolveClientDist()
 
   const { startServer } = await import('@ingit/server')
   const server = await startServer({ host: args.host, port: args.port, version: VERSION })
