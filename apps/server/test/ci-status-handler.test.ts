@@ -60,6 +60,13 @@ describe('aggregateCIState', () => {
     )).toBe('success')
   })
 
+  test('ignores the pending state GitHub reports for a commit without statuses', () => {
+    const noStatuses = { state: 'pending', statuses: [] }
+    expect(aggregateCIState([{ status: 'completed', conclusion: 'success' }], noStatuses)).toBe('success')
+    expect(aggregateCIState([{ status: 'completed', conclusion: 'skipped' }], noStatuses)).toBe('neutral')
+    expect(aggregateCIState([{ status: 'in_progress', conclusion: null }], noStatuses)).toBe('pending')
+  })
+
   test('folds combined-status state into aggregation', () => {
     expect(aggregateCIState([], { state: 'success', statuses: [{}] })).toBe('success')
     expect(aggregateCIState([], { state: 'failure', statuses: [{}] })).toBe('failure')

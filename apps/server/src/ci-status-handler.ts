@@ -255,7 +255,9 @@ export function aggregateCIState(runs: CheckRun[], combined: CombinedStatus | nu
     }
   }
 
-  if (combined) {
+  // Without any statuses GitHub still reports the combined state as `pending`,
+  // which would leave a commit that only has check runs pending forever.
+  if (combined && hasStatuses) {
     switch (combined.state) {
       case 'success': anySuccess = true; break
       case 'pending': anyPending = true; break
