@@ -92,8 +92,8 @@ export function getRefs(repoId: string) {
   return ensureClient().getRefs({ repoId })
 }
 
-export function getRepositoryVersion(repoId: string): Promise<string> {
-  return ensureClient().getRepositoryVersion({ repoId })
+export function getRepositoryVersion(repoId: string, hideAgentCheckpoints: boolean): Promise<string> {
+  return ensureClient().getRepositoryVersion({ repoId, hideAgentCheckpoints })
 }
 
 export function getRemotes(repoId: string) {

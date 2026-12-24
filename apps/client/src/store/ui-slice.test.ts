@@ -41,6 +41,13 @@ describe('graph zoom preference', () => {
     expect(createUiSliceState().normalizeAcrossWorktrees).toBe(false)
   })
 
+  test('hides agent checkpoints by default and restores an opt-out', () => {
+    expect(createUiSliceState().hideAgentCheckpoints).toBe(true)
+
+    values.set('hideAgentCheckpoints', 'false')
+    expect(createUiSliceState().hideAgentCheckpoints).toBe(false)
+  })
+
   test('restores a saved zoom level', () => {
     values.set('graphZoom', '1.7')
 

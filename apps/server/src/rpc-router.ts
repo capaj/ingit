@@ -85,7 +85,7 @@ const procedures = {
   }),
 
   getRepositoryVersion: os.getRepositoryVersion.handler(({ input }) => {
-    return getRepositoryVersion(getSession(input.repoId))
+    return getRepositoryVersion(getSession(input.repoId), input.hideAgentCheckpoints)
   }),
 
   getRemotes: os.getRemotes.handler(async ({ input }) => {

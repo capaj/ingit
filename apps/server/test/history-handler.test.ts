@@ -200,4 +200,44 @@ describe('handleHistoryQuery ordering', () => {
       linkedSession.close()
     }
   })
+
+  test('hides commits that only agent checkpoints reach, unless asked not to', async () => {
+    const repoDir = await createOrderingFixture()
+    const checkpoint = async (message: string, ref: string) => {
+      const { stdout } = await runGit(['commit-tree', '-p', 'HEAD~1', '-m', message, 'HEAD^{tree}'], repoDir)
+      const sha = stdout.trim()
+      await runGit(['update-ref', ref, sha], repoDir)
+      return sha
+    }
+    await checkpoint('t3 checkpoint', 'refs/t3/orchestration-v2/checkpoints/thread/ordinal/0')
+    await checkpoint('codex snapshot', 'refs/codex/snapshots/abc')
+    // Codex turn diffs point at trees rather than commits.
+    await runGit(['update-ref', 'refs/codex/turn-diffs/checkpoints/a/b', 'HEAD^{tree}'], repoDir)
+    const kept = await checkpoint('checkpoint with a branch', 'refs/t3/orchestration-v2/checkpoints/thread/ordinal/1')
+    await runGit(['branch', 'kept', kept], repoDir)
+
+    const session = await RepoSession.open(repoDir)
+    const query = {
+      repoId: session.repoId,
+      scope: { kind: 'all' as const },
+      anchor: { kind: 'head' as const },
+      beforeRows: 0,
+      afterRows: 10,
+      firstParent: false,
+      topoOrder: true,
+    }
+    try {
+      const subjects = async (options = {}) =>
+        (await handleHistoryQuery(session, { ...query, ...options })).rows.map((row) => row.subject)
+
+      const hidden = await subjects()
+      expect(hidden).toHaveLength(5)
+      expect(hidden).toContain('checkpoint with a branch')
+      expect(await subjects({ normalizeAcrossWorktrees: false })).toEqual(hidden)
+      const shown = await subjects({ hideAgentCheckpoints: false })
+      expect(shown.filter((subject) => !hidden.includes(subject)).sort()).toEqual(['codex snapshot', 't3 checkpoint'])
+    } finally {
+      session.close()
+    }
+  })
 })

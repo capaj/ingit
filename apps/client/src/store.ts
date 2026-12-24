@@ -277,7 +277,7 @@ function allHistoryQuery(
   afterRows: number,
   anchor: HistoryQuery['anchor'] = { kind: 'head' },
 ): HistoryQuery {
-  const { normalizeAcrossWorktrees } = useAppStore.getState()
+  const { normalizeAcrossWorktrees, hideAgentCheckpoints } = useAppStore.getState()
   return {
     repoId,
     scope: { kind: 'all' },
@@ -287,6 +287,7 @@ function allHistoryQuery(
     firstParent: false,
     topoOrder: true,
     normalizeAcrossWorktrees,
+    hideAgentCheckpoints,
   }
 }
 
@@ -820,6 +821,12 @@ export const useAppStore = create<AppState>((baseSet, get) => {
     void get().reloadFromServer()
   },
 
+  setHideAgentCheckpoints: (value) => {
+    try { localStorage.setItem('hideAgentCheckpoints', String(value)) } catch {}
+    set({ hideAgentCheckpoints: value })
+    void get().reloadFromServer()
+  },
+
   setGraphZoom: (value) => {
     const graphZoom = persistGraphZoomPreference(value)
     set({ graphZoom })
@@ -829,7 +836,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
 
   reloadFromServer: async () => {
     const { repoPath, remotes: remotesBeforeReload } = get()
-    const normalizeAcrossWorktrees = get().normalizeAcrossWorktrees
+    const { normalizeAcrossWorktrees, hideAgentCheckpoints } = get()
     const afterRows = Math.max(INITIAL_ROWS, get().historyWindow?.rows.length ?? 0)
     let repoId = get().repoId as string
     if (!repoId || !repoPath) return false
@@ -842,6 +849,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
       && mutationVersion === startedMutationVersion
       && reloadVersion === thisReload
       && get().normalizeAcrossWorktrees === normalizeAcrossWorktrees
+      && get().hideAgentCheckpoints === hideAgentCheckpoints
 
     try {
       let refs: RefSummary[]
@@ -1772,13 +1780,15 @@ export const useAppStore = create<AppState>((baseSet, get) => {
   },
 
   requestMore: async (direction) => {
-    const { repoId, historyWindow, loadingMore } = get()
+    const { repoId, historyWindow, loadingMore, hideAgentCheckpoints } = get()
     if (!repoId || !historyWindow || loadingMore) return
     if (direction === 'down' && !historyWindow.hasMoreAfter) return
 
     set({ loadingMore: true })
     try {
       const result = await queryHistory(repoId, allHistoryQuery(repoId, historyWindow.rows.length + LOAD_MORE_ROWS))
+      // Merging would bring back checkpoints that were hidden in the meantime.
+      if (get().hideAgentCheckpoints !== hideAgentCheckpoints) return
       set((s) => ({ historyWindow: mergeHistory(s.historyWindow, result) }))
     } catch (err) {
       console.error('Failed to load more history:', err)

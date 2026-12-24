@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { Projection } from '@ingit/graph-core'
 import { runGit } from '@ingit/git-core'
+import { AGENT_CHECKPOINT_NAMESPACES } from './agent-checkpoints.js'
 import type { RepoSession, RevListEntryWithMeta } from '@ingit/git-core'
 import type {
   HistoryQuery,
@@ -82,6 +83,10 @@ function buildRevListArgs(
       case 'all':
         args.push(
           '--exclude=refs/stash',
+          // Anything a branch, tag or worktree also reaches is still listed.
+          ...(query.hideAgentCheckpoints !== false
+            ? AGENT_CHECKPOINT_NAMESPACES.map((namespace) => `--exclude=refs/${namespace}/*`)
+            : []),
           '--all',
           ...(worktreeHeadShas.length > 0 ? worktreeHeadShas : ['HEAD']),
         )

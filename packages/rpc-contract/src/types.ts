@@ -160,6 +160,8 @@ export interface HistoryQuery {
   topoOrder: boolean
   /** Give every linked worktree the same revision roots and lane geometry. */
   normalizeAcrossWorktrees?: boolean
+  /** Leave out commits that only T3 Code or Codex checkpoint refs keep alive. Defaults to true. */
+  hideAgentCheckpoints?: boolean
 }
 
 export interface CommitRow {

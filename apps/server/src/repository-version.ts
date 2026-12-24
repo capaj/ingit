@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto'
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import type { RepoSession } from '@ingit/git-core'
+import { AGENT_CHECKPOINT_NAMESPACES } from './agent-checkpoints.js'
 
-const versions = new WeakMap<RepoSession, { expires: number; value: Promise<string> }>()
+const versions = new WeakMap<RepoSession, { expires: number; hideAgentCheckpoints: boolean; value: Promise<string> }>()
 
 function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === 'ENOENT'
@@ -16,14 +17,21 @@ async function entries(path: string) {
   })
 }
 
-/** Fingerprint ref metadata, never the working tree, objects, index, or reflogs. */
-export async function readRepositoryVersion(gitDir: string): Promise<string> {
+/**
+ * Fingerprint ref metadata, never the working tree, objects, index, or reflogs.
+ * Hidden agent checkpoints are skipped, so an agent's turn does not reload a
+ * graph that looks the same afterwards.
+ */
+export async function readRepositoryVersion(gitDir: string, hideAgentCheckpoints = true): Promise<string> {
   const commonPath = await readFile(resolve(gitDir, 'commondir'), 'utf8').catch((error: unknown) => {
     if (isMissing(error)) return '.'
     throw error
   })
   const commonDir = resolve(gitDir, commonPath.trim())
   const parts: string[] = []
+  const skipped = new Set(hideAgentCheckpoints
+    ? AGENT_CHECKPOINT_NAMESPACES.map((namespace) => resolve(commonDir, 'refs', namespace))
+    : [])
 
   const file = async (path: string) => {
     try {
@@ -35,6 +43,7 @@ export async function readRepositoryVersion(gitDir: string): Promise<string> {
     }
   }
   const tree = async (path: string): Promise<void> => {
+    if (skipped.has(path)) return
     await Promise.all((await entries(path)).filter((entry) => !entry.name.endsWith('.lock')).map(
       (entry) => entry.isDirectory() ? tree(resolve(path, entry.name)) : file(resolve(path, entry.name)),
     ))
@@ -57,12 +66,12 @@ export async function readRepositoryVersion(gitDir: string): Promise<string> {
   return createHash('sha256').update(parts.sort().join('\n')).digest('hex')
 }
 
-export function getRepositoryVersion(session: RepoSession): Promise<string> {
+export function getRepositoryVersion(session: RepoSession, hideAgentCheckpoints = true): Promise<string> {
   const cached = versions.get(session)
-  if (cached && cached.expires > Date.now()) return cached.value
+  if (cached && cached.hideAgentCheckpoints === hideAgentCheckpoints && cached.expires > Date.now()) return cached.value
   // Multiple tabs share a scan. The weak key needs no session cleanup timer.
-  const value = readRepositoryVersion(resolve(session.rootPath, session.gitDir))
-  const entry = { expires: Date.now() + 1_000, value }
+  const value = readRepositoryVersion(resolve(session.rootPath, session.gitDir), hideAgentCheckpoints)
+  const entry = { expires: Date.now() + 1_000, hideAgentCheckpoints, value }
   versions.set(session, entry)
   void value.catch(() => {
     if (versions.get(session) === entry) versions.delete(session)

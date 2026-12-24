@@ -79,3 +79,14 @@ test('observes shared refs and detached HEAD commits from linked worktrees', asy
   await runGit(['commit', '--allow-empty', '-m', 'detached external'], linked)
   expect(await readRepositoryVersion(gitDir)).not.toBe(detachedBefore)
 })
+
+test.each([
+  'refs/t3/orchestration-v2/checkpoints/thread/ordinal/0',
+  'refs/codex/snapshots/abc',
+])('the agent checkpoint %s only triggers a refresh while shown', async (ref) => {
+  const hidden = await readRepositoryVersion(gitDir)
+  const shown = await readRepositoryVersion(gitDir, false)
+  await runGit(['update-ref', ref, 'HEAD'], repo)
+  expect(await readRepositoryVersion(gitDir)).toBe(hidden)
+  expect(await readRepositoryVersion(gitDir, false)).not.toBe(shown)
+})

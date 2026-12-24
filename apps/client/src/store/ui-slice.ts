@@ -16,6 +16,7 @@ export interface UiSlice {
   showCommitMessages: boolean
   showGutterColors: boolean
   normalizeAcrossWorktrees: boolean
+  hideAgentCheckpoints: boolean
   offerSshConversion: boolean
   setOfferSshConversion: (value: boolean) => void
   graphZoom: number
@@ -24,6 +25,7 @@ export interface UiSlice {
   setShowCommitMessages: (value: boolean) => void
   setShowGutterColors: (value: boolean) => void
   setNormalizeAcrossWorktrees: (value: boolean) => void
+  setHideAgentCheckpoints: (value: boolean) => void
   setGraphZoom: (value: number) => void
   showError: (title: string, err: unknown, actions?: ErrorDialogAction | ErrorDialogAction[]) => void
   dismissError: () => void
@@ -36,6 +38,7 @@ export type UiSliceState = Omit<
   | 'setShowCommitMessages'
   | 'setShowGutterColors'
   | 'setNormalizeAcrossWorktrees'
+  | 'setHideAgentCheckpoints'
   | 'setGraphZoom'
   | 'showError'
   | 'dismissError'
@@ -81,6 +84,7 @@ export function createUiSliceState(): UiSliceState {
     showCommitMessages: readBooleanPreference('showCommitMessages', true),
     showGutterColors: readBooleanPreference('showGutterColors', false),
     normalizeAcrossWorktrees: readBooleanPreference('normalizeAcrossWorktrees', true),
+    hideAgentCheckpoints: readBooleanPreference('hideAgentCheckpoints', true),
     graphZoom: readGraphZoomPreference(),
   }
 }

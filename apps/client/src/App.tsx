@@ -138,7 +138,7 @@ function AppContent() {
   useEffect(() => {
     if (status !== 'ready' || !repoId) return
     return observeRepository({
-      getVersion: () => getRepositoryVersion(repoId),
+      getVersion: () => getRepositoryVersion(repoId, useAppStore.getState().hideAgentCheckpoints),
       reload: reloadFromServer,
       canReload: () => {
         const state = useAppStore.getState()

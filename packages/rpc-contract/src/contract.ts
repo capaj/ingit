@@ -365,7 +365,7 @@ export const contract = {
     .output(z.array(RefSummary)),
 
   getRepositoryVersion: oc
-    .input(z.object({ repoId: RepoId }))
+    .input(z.object({ repoId: RepoId, hideAgentCheckpoints: z.boolean().optional() }))
     .output(z.string()),
 
   getRemotes: oc
@@ -592,6 +592,7 @@ export const contract = {
       firstParent: z.boolean(),
       topoOrder: z.boolean(),
       normalizeAcrossWorktrees: z.boolean().optional(),
+      hideAgentCheckpoints: z.boolean().optional(),
     }))
     .output(z.object({
       projectionId: z.string(),

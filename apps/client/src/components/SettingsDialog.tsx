@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { parseCommandLine } from '@ingit/rpc-contract'
 import { useAppStore } from '../store'
 import {
@@ -836,11 +836,53 @@ function RemoteSettings() {
   </div>
 }
 
+function GraphSetting({ title, tooltip, checked, onChange, children }: {
+  title: string
+  tooltip: string
+  checked: boolean
+  onChange: (value: boolean) => void
+  children: ReactNode
+}) {
+  return (
+    <label
+      title={tooltip}
+      style={{
+        display: 'flex',
+        alignItems: 'flex-start',
+        gap: 10,
+        maxWidth: 560,
+        padding: 14,
+        marginBottom: 10,
+        border: `1px solid ${checked ? '#89b4fa55' : '#313244'}`,
+        borderRadius: 7,
+        background: checked ? '#89b4fa10' : '#181825',
+        color: '#cdd6f4',
+        cursor: 'pointer',
+      }}
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+        style={{ margin: '2px 0 0', accentColor: '#89b4fa', cursor: 'pointer' }}
+      />
+      <span>
+        <span style={{ display: 'block', fontSize: 12, fontWeight: 750 }}>{title}</span>
+        <span style={{ display: 'block', marginTop: 4, color: '#7f849c', fontSize: 10, lineHeight: 1.45 }}>
+          {children}
+        </span>
+      </span>
+    </label>
+  )
+}
+
 function GraphAppearanceSettings({ onClose }: { onClose: () => void }) {
   const showGutterColors = useAppStore((state) => state.showGutterColors)
   const setShowGutterColors = useAppStore((state) => state.setShowGutterColors)
   const normalizeAcrossWorktrees = useAppStore((state) => state.normalizeAcrossWorktrees)
   const setNormalizeAcrossWorktrees = useAppStore((state) => state.setNormalizeAcrossWorktrees)
+  const hideAgentCheckpoints = useAppStore((state) => state.hideAgentCheckpoints)
+  const setHideAgentCheckpoints = useAppStore((state) => state.setHideAgentCheckpoints)
 
   return (
     <div style={{ display: 'flex', minWidth: 0, minHeight: 0, height: '100%', flexDirection: 'column' }}>
@@ -851,63 +893,30 @@ function GraphAppearanceSettings({ onClose }: { onClose: () => void }) {
         </p>
       </div>
       <div style={{ flex: 1, padding: 18 }}>
-        <label
-          title="Keep linked worktrees on one shared commit graph"
-          style={{
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: 10,
-            maxWidth: 560,
-            padding: 14,
-            marginBottom: 10,
-            border: `1px solid ${normalizeAcrossWorktrees ? '#89b4fa55' : '#313244'}`,
-            borderRadius: 7,
-            background: normalizeAcrossWorktrees ? '#89b4fa10' : '#181825',
-            color: '#cdd6f4',
-            cursor: 'pointer',
-          }}
+        <GraphSetting
+          title="Hide agent checkpoints"
+          tooltip="Leave out the snapshots T3 Code and Codex commit while an agent works"
+          checked={hideAgentCheckpoints}
+          onChange={setHideAgentCheckpoints}
         >
-          <input
-            type="checkbox"
-            checked={normalizeAcrossWorktrees}
-            onChange={(event) => setNormalizeAcrossWorktrees(event.target.checked)}
-            style={{ margin: '2px 0 0', accentColor: '#89b4fa', cursor: 'pointer' }}
-          />
-          <span>
-            <span style={{ display: 'block', fontSize: 12, fontWeight: 750 }}>Normalize linked worktree graphs</span>
-            <span style={{ display: 'block', marginTop: 4, color: '#7f849c', fontSize: 10, lineHeight: 1.45 }}>
-              Use one lane layout and show pending-change nodes from every linked worktree, whichever worktree is open.
-            </span>
-          </span>
-        </label>
-        <label
-          title="Give each graph gutter a distinct background color"
-          style={{
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: 10,
-            maxWidth: 560,
-            padding: 14,
-            border: `1px solid ${showGutterColors ? '#89b4fa55' : '#313244'}`,
-            borderRadius: 7,
-            background: showGutterColors ? '#89b4fa10' : '#181825',
-            color: '#cdd6f4',
-            cursor: 'pointer',
-          }}
+          Leave out the snapshots T3 Code and Codex save while an agent works. Commits on a branch, tag or worktree always stay visible.
+        </GraphSetting>
+        <GraphSetting
+          title="Normalize linked worktree graphs"
+          tooltip="Keep linked worktrees on one shared commit graph"
+          checked={normalizeAcrossWorktrees}
+          onChange={setNormalizeAcrossWorktrees}
         >
-          <input
-            type="checkbox"
-            checked={showGutterColors}
-            onChange={(event) => setShowGutterColors(event.target.checked)}
-            style={{ margin: '2px 0 0', accentColor: '#89b4fa', cursor: 'pointer' }}
-          />
-          <span>
-            <span style={{ display: 'block', fontSize: 12, fontWeight: 750 }}>Color-code gutters</span>
-            <span style={{ display: 'block', marginTop: 4, color: '#7f849c', fontSize: 10, lineHeight: 1.45 }}>
-              Tint each branch lane with its stable branch color to make parallel histories easier to follow.
-            </span>
-          </span>
-        </label>
+          Use one lane layout and show pending-change nodes from every linked worktree, whichever worktree is open.
+        </GraphSetting>
+        <GraphSetting
+          title="Color-code gutters"
+          tooltip="Give each graph gutter a distinct background color"
+          checked={showGutterColors}
+          onChange={setShowGutterColors}
+        >
+          Tint each branch lane with its stable branch color to make parallel histories easier to follow.
+        </GraphSetting>
       </div>
       <div style={{ minHeight: 52, padding: '10px 14px', display: 'flex', alignItems: 'center', borderTop: '1px solid #313244', background: '#11111b' }}>
         <span style={{ color: '#585b70', fontSize: 10 }}>Appearance settings are saved automatically.</span>

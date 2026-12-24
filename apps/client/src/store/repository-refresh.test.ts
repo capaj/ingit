@@ -94,3 +94,27 @@ test('automatic refresh preserves the loaded history depth', async () => {
   finishHistory(history)
   expect(await refresh).toBe(true)
 })
+
+test('changing the agent checkpoint setting reloads the graph with it', async () => {
+  const stale = useAppStore.getState().reloadFromServer()
+  const finishStale = finishHistory
+  useAppStore.getState().setHideAgentCheckpoints(false)
+  expect(api.queryHistory).toHaveBeenLastCalledWith('test', expect.objectContaining({ hideAgentCheckpoints: false }))
+  const shown = { ...history, projectionId: 'with checkpoints' }
+  finishHistory(shown)
+  finishStale(history)
+  expect(await stale).toBe(false)
+  expect(useAppStore.getState().historyWindow).toEqual(shown)
+})
+
+test('a page requested before checkpoints were hidden is dropped', async () => {
+  const loaded = { ...history, hasMoreAfter: true }
+  useAppStore.setState({ hideAgentCheckpoints: false, historyWindow: loaded })
+  const more = useAppStore.getState().requestMore('down')
+  const finishMore = finishHistory
+  useAppStore.getState().setHideAgentCheckpoints(true)
+  finishMore({ ...history, projectionId: 'with checkpoints' })
+  await more
+  expect(useAppStore.getState().historyWindow).toBe(loaded)
+  expect(useAppStore.getState().loadingMore).toBe(false)
+})
