@@ -42,7 +42,7 @@ pub export fn ziggit_is_clean(repo: ?*Repo) i32 {
     const result = runGit(handle, &.{ "status", "--porcelain" }) catch return -1;
     defer freeRunResult(result);
 
-    return if (result.stdout.len == 0) 1 else 0;
+    return if (result.len == 0) 1 else 0;
 }
 
 pub export fn ziggit_status_porcelain(repo: ?*Repo, buffer: [*]u8, buffer_len: usize) i32 {
@@ -84,7 +84,8 @@ const OutputMode = enum {
 };
 
 const RunResult = struct {
-    stdout: []u8,
+    buffer: []u8,
+    len: usize,
 };
 
 fn runGitToBuffer(repo: ?*Repo, args: []const []const u8, buffer: [*]u8, buffer_len: usize, mode: OutputMode) i32 {
@@ -92,9 +93,10 @@ fn runGitToBuffer(repo: ?*Repo, args: []const []const u8, buffer: [*]u8, buffer_
     const result = runGit(handle, args) catch return -1;
     defer freeRunResult(result);
 
+    const stdout = result.buffer[0..result.len];
     const output = switch (mode) {
-        .keep_output => result.stdout,
-        .trim_trailing_newline => trimTrailingNewline(result.stdout),
+        .keep_output => stdout,
+        .trim_trailing_newline => trimTrailingNewline(stdout),
     };
 
     return copyToBuffer(buffer, buffer_len, output);
@@ -104,12 +106,10 @@ fn runGit(repo: *Repo, args: []const []const u8) !RunResult {
     const command = try buildGitCommand(repo.root_path, args);
     defer allocator.free(command);
 
-    const stream = popen(command.ptr, "r") orelse return error.GitSpawnFailed;
-    errdefer _ = pclose(stream);
-
     const output = try allocator.alloc(u8, MAX_OUTPUT_SIZE);
     errdefer allocator.free(output);
 
+    const stream = popen(command.ptr, "r") orelse return error.GitSpawnFailed;
     var total: usize = 0;
     while (total < output.len) {
         const read_count = fread(output.ptr + total, 1, output.len - total, stream);
@@ -121,11 +121,20 @@ fn runGit(repo: *Repo, args: []const []const u8) !RunResult {
     if (status != 0) return error.GitExitedNonZero;
     if (total == output.len) return error.OutputTooLong;
 
-    return .{ .stdout = output[0..total] };
+    return .{ .buffer = output, .len = total };
 }
 
 fn freeRunResult(result: RunResult) void {
-    allocator.free(result.stdout);
+    allocator.free(result.buffer);
+}
+
+test "missing Git configuration returns a command error" {
+    const repo = ziggit_repo_open(".") orelse return error.OutOfMemory;
+    defer ziggit_repo_close(repo);
+
+    try std.testing.expectError(error.GitExitedNonZero, runGit(repo, &.{
+        "config", "--file", "/dev/null", "--get", "remote.origin.url",
+    }));
 }
 
 fn copyToBuffer(buffer: [*]u8, buffer_len: usize, output: []const u8) i32 {
