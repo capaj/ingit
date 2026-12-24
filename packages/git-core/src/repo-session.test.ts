@@ -209,6 +209,30 @@ describe('RepoSession remotes', () => {
     }
   })
 
+  test('ignores a remote that only has settings in the global Git config', async () => {
+    // Like `git config --global`, these apply to every repository.
+    const env = {
+      ...process.env,
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'remote.origin.followRemoteHEAD',
+      GIT_CONFIG_VALUE_0: 'always',
+    }
+    const originUrl = 'https://example.com/acme/project.git'
+    const spawn = Bun.spawn
+    const spy = spyOn(Bun, 'spawn').mockImplementation(
+      ((command: string[], options: object) => spawn(command, { ...options, env })) as typeof Bun.spawn,
+    )
+    try {
+      expect((await runGit(['remote'], repoDir)).stdout.trim()).toBe('origin')
+      expect(await session.getRemotes()).toEqual([])
+      expect(await session.addRemote('origin', originUrl)).toEqual([{ name: 'origin', url: originUrl }])
+      expect(await session.removeRemote('origin')).toEqual([])
+    } finally {
+      spy.mockRestore()
+      await runGit(['remote', 'remove', 'origin'], repoDir, { okCodes: [2, 128] })
+    }
+  })
+
   test('persists a selected remote as the default for pushes and the current branch', async () => {
     const defaultRepoDir = await mkdtemp(join(tmpdir(), 'ingit-default-remote-test-'))
     let defaultSession: RepoSession | null = null

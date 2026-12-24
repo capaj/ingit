@@ -274,10 +274,13 @@ export class RepoSession {
       .map((name) => name.trim())
       .filter(Boolean)
 
-    return Promise.all(names.map(async (name) => {
-      const { stdout: url } = await runGit(['remote', 'get-url', name], this.rootPath)
-      return { name, url: url.trim() }
+    // Git also lists names that only have settings, such as a global
+    // `remote.origin.prune`. Without a URL there is no remote to use.
+    const remotes = await Promise.all(names.map(async (name) => {
+      const { stdout, code } = await runGit(['remote', 'get-url', name], this.rootPath, { okCodes: [2, 128] })
+      return code === 0 ? [{ name, url: stdout.trim() }] : []
     }))
+    return remotes.flat()
   }
 
   /**
