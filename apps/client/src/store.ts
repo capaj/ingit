@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type {
   GitCommandEvent,
   RefSummary,
+  HistoryQuery,
   HistoryWindowResponse,
   CommitDetailResponse,
   CommitAuthorResponse,
@@ -72,7 +73,6 @@ import {
   predictMerge,
   predictRebase,
   predictSquash,
-  getSquashRange,
   type OptimisticGraph,
 } from './optimistic-graph'
 import { mergeHistory } from './history-pagination'
@@ -183,7 +183,6 @@ interface OptimisticSnapshot {
   selectedSha: string | null
   selectedRefName: string | null
   scrollToSha: string | null
-  totalCommitCount: number
   mergePreview: MergePreviewResponse | null
   // Captured so a failed mutation restores the previously-open detail panel
   // (the optimistic apply clears these for the predicted selection).
@@ -249,7 +248,6 @@ function captureSnapshot(s: AppState): OptimisticSnapshot {
     selectedSha: s.selectedSha,
     selectedRefName: s.selectedRefName,
     scrollToSha: s.scrollToSha,
-    totalCommitCount: s.totalCommitCount,
     mergePreview: s.mergePreview,
     commitDetail: s.commitDetail,
     commitDiff: s.commitDiff,
@@ -273,24 +271,33 @@ function optimisticHistoryWindow(
   }
 }
 
+/** The newest `afterRows` commits across every ref, as the user's graph settings want them. */
+function allHistoryQuery(
+  repoId: string,
+  afterRows: number,
+  anchor: HistoryQuery['anchor'] = { kind: 'head' },
+): HistoryQuery {
+  const { normalizeAcrossWorktrees } = useAppStore.getState()
+  return {
+    repoId,
+    scope: { kind: 'all' },
+    anchor,
+    beforeRows: 0,
+    afterRows,
+    firstParent: false,
+    topoOrder: true,
+    normalizeAcrossWorktrees,
+  }
+}
+
 // Authoritative reload run after a mutation lands (mirrors the initial query).
 function fetchRefsAndHistory(
   repoId: string,
-  normalizeAcrossWorktrees: boolean,
   afterRows = INITIAL_ROWS,
 ): Promise<[RefSummary[], HistoryWindowResponse]> {
   return Promise.all([
     getRefs(repoId),
-    queryHistory(repoId, {
-      repoId,
-      scope: { kind: 'all' },
-      anchor: { kind: 'head' },
-      beforeRows: 0,
-      afterRows,
-      firstParent: false,
-      topoOrder: true,
-      normalizeAcrossWorktrees,
-    }),
+    queryHistory(repoId, allHistoryQuery(repoId, afterRows)),
   ])
 }
 
@@ -309,16 +316,7 @@ function fetchRepositoryState(
 ]> {
   return Promise.all([
     getRefs(repoId),
-    queryHistory(repoId, {
-      repoId,
-      scope: { kind: 'all' },
-      anchor: { kind: 'head' },
-      beforeRows: 0,
-      afterRows,
-      firstParent: false,
-      topoOrder: true,
-      normalizeAcrossWorktrees,
-    }),
+    queryHistory(repoId, allHistoryQuery(repoId, afterRows)),
     getWorktreeChanges(repoId),
     getWorktrees(repoId),
     getStashes(repoId),
@@ -428,7 +426,6 @@ async function openRepoByPathImpl(
     repoId: null,
     repoPath: null,
     currentWorktreePath: null,
-    totalCommitCount: 0,
     refs: [],
     remotes: [],
     sshConversionRemote: null,
@@ -474,16 +471,7 @@ async function openRepoByPathImpl(
       : Promise.resolve(null)
     const [refs, hist, worktrees, stashes, remotes, defaultRemote] = await Promise.all([
       getRefs(res.repoId),
-      queryHistory(res.repoId, {
-        repoId: res.repoId,
-        scope: { kind: 'all' },
-        anchor: { kind: 'head' },
-        beforeRows: 0,
-        afterRows: INITIAL_VISIBLE_ROWS,
-        firstParent: false,
-        topoOrder: true,
-        normalizeAcrossWorktrees: get().normalizeAcrossWorktrees,
-      }),
+      queryHistory(res.repoId, allHistoryQuery(res.repoId, INITIAL_VISIBLE_ROWS)),
       getWorktrees(res.repoId),
       getStashes(res.repoId),
       getRemotes(res.repoId),
@@ -508,7 +496,6 @@ async function openRepoByPathImpl(
       repoId: res.repoId,
       repoPath: res.currentWorktreePath,
       currentWorktreePath: res.currentWorktreePath,
-      totalCommitCount: Math.max(res.totalCommitCount, hist.rows.length),
       recentRepos: prependRecentRepo(get().recentRepos, res.currentWorktreePath),
       githubUrl: res.githubUrl,
       refs,
@@ -736,7 +723,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
             const reopened = await withTimeout(openRepo({ path: repoPath }), MUTATION_TIMEOUT_MS)
             assertCurrent()
             repoId = reopened.repoId
-            set({ repoId, githubUrl: reopened.githubUrl, totalCommitCount: reopened.totalCommitCount })
+            set({ repoId, githubUrl: reopened.githubUrl })
             result = await execute()
           }
           assertCurrent()
@@ -750,7 +737,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
       },
       async history() {
         const rows = Math.max(INITIAL_ROWS, get().historyWindow?.rows.length ?? 0)
-        const result = await withTimeout(fetchRefsAndHistory(repoId, get().normalizeAcrossWorktrees, rows), MUTATION_TIMEOUT_MS)
+        const result = await withTimeout(fetchRefsAndHistory(repoId, rows), MUTATION_TIMEOUT_MS)
         assertCurrent()
         return result
       },
@@ -779,7 +766,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
 
   async function refreshHistoryEdit(
     task: GraphActionTask, nextSha: string, predicted: OptimisticGraph | null,
-    countDelta: number, anchor?: ActionAnchor, focusBranch?: string,
+    anchor?: ActionAnchor, focusBranch?: string,
   ) {
     const [refs, hist] = await task.history()
     const branch = focusBranch && (refs.find((ref) => ref.kind === 'head' && ref.isCurrent)?.shortName ?? focusBranch)
@@ -787,7 +774,6 @@ export const useAppStore = create<AppState>((baseSet, get) => {
       refs,
       historyWindow: hist,
       graphAnimationSuppressToken: predicted ? s.graphAnimationSuppressToken + 1 : s.graphAnimationSuppressToken,
-      totalCommitCount: Math.max(s.totalCommitCount + countDelta, hist.rows.length),
       selectedSha: branch ? null : nextSha,
       selectedRefName: branch ?? null,
       ...(!anchor && { scrollToSha: nextSha, scrollToKey: s.scrollToKey + 1 }),
@@ -876,7 +862,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
           const res = await openRepo({ path: repoPath })
           if (!isCurrent() || get().repoId !== initialRepoId) return false
           repoId = res.repoId
-          set({ repoId, githubUrl: res.githubUrl, totalCommitCount: res.totalCommitCount })
+          set({ repoId, githubUrl: res.githubUrl })
           const fresh = await fetchRepositoryState(repoId, normalizeAcrossWorktrees, afterRows)
           refs = fresh[0]
           hist = fresh[1]
@@ -912,7 +898,6 @@ export const useAppStore = create<AppState>((baseSet, get) => {
         worktrees,
         worktreeGraphStates,
         historyWindow: hist,
-        totalCommitCount: Math.max(s.totalCommitCount, hist.rows.length),
         mergePreview: null,
         worktreeChanges: changes,
         worktreeFileDiffs: {},
@@ -1340,7 +1325,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
           if (isSessionError(err)) {
             const res = await openRepo({ path: repoPath })
             repoId = res.repoId
-            set({ repoId, githubUrl: res.githubUrl, totalCommitCount: res.totalCommitCount })
+            set({ repoId, githubUrl: res.githubUrl })
             return await commitStaged(repoId, message, noVerify, amend)
           }
           throw err
@@ -1357,7 +1342,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
       return false
     }
 
-    const [refs, hist] = await fetchRefsAndHistory(repoId, get().normalizeAcrossWorktrees)
+    const [refs, hist] = await fetchRefsAndHistory(repoId)
     set((s) => ({
       pendingMutation: false,
       graphAnimationSuppressToken: predicted
@@ -1365,10 +1350,6 @@ export const useAppStore = create<AppState>((baseSet, get) => {
         : s.graphAnimationSuppressToken,
       refs,
       historyWindow: hist,
-      // Amend rewrites the tip rather than adding a commit — the count is unchanged.
-      totalCommitCount: amend
-        ? Math.max(s.totalCommitCount, hist.rows.length)
-        : Math.max(s.totalCommitCount + 1, hist.rows.length),
       worktreeChanges: result.changes,
       worktreeFileDiffs: {},
     }))
@@ -1406,7 +1387,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
 
         const res = await openRepo({ path: repoPath })
         repoId = res.repoId
-        set({ repoId, githubUrl: res.githubUrl, totalCommitCount: res.totalCommitCount })
+        set({ repoId, githubUrl: res.githubUrl })
         changes = await stageAction(repoId, action, paths)
       }
 
@@ -1440,7 +1421,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
         if (isSessionError(err) || isConnectionLostError(err)) {
           const res = await openRepo({ path: repoPath })
           repoId = res.repoId
-          set({ repoId, githubUrl: res.githubUrl, totalCommitCount: res.totalCommitCount })
+          set({ repoId, githubUrl: res.githubUrl })
           result = await getReflog(repoId, 'HEAD', reflogMaxCount)
         } else {
           throw err
@@ -1529,7 +1510,6 @@ export const useAppStore = create<AppState>((baseSet, get) => {
       repoId: null,
       repoPath: null,
       currentWorktreePath: null,
-      totalCommitCount: 0,
       refs: [],
       remotes: [],
       sshConversionRemote: null,
@@ -1717,16 +1697,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
       for (let attempt = 0; attempt < 3 && !found; attempt++) {
         rowCount = Math.min(rowCount * 3, 10000)
         try {
-          const result = await queryHistory(repoId, {
-            repoId,
-            scope: { kind: 'all' },
-            anchor: { kind: 'head' },
-            beforeRows: 0,
-            afterRows: rowCount,
-            firstParent: false,
-            topoOrder: true,
-            normalizeAcrossWorktrees: get().normalizeAcrossWorktrees,
-          })
+          const result = await queryHistory(repoId, allHistoryQuery(repoId, rowCount))
           found = result.rows.some((r: CommitRow) => r.sha === sha || r.sha.startsWith(sha))
           set((s) => ({
             viewMode: 'history',
@@ -1757,16 +1728,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
       // temporary history projection directly at the commit in that case.
       if (!found) {
         try {
-          const result = await queryHistory(repoId, {
-            repoId,
-            scope: { kind: 'all' },
-            anchor: { kind: 'sha', value: sha },
-            beforeRows: 0,
-            afterRows: INITIAL_ROWS,
-            firstParent: false,
-            topoOrder: true,
-            normalizeAcrossWorktrees: get().normalizeAcrossWorktrees,
-          })
+          const result = await queryHistory(repoId, allHistoryQuery(repoId, INITIAL_ROWS, { kind: 'sha', value: sha }))
           found = result.rows.some((row: CommitRow) => row.sha === sha || row.sha.startsWith(sha))
           if (found) {
             set((s) => ({
@@ -1816,16 +1778,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
 
     set({ loadingMore: true })
     try {
-      const result = await queryHistory(repoId, {
-        repoId,
-        scope: { kind: 'all' },
-        anchor: { kind: 'head' },
-        beforeRows: 0,
-        afterRows: historyWindow.rows.length + LOAD_MORE_ROWS,
-        firstParent: false,
-        topoOrder: true,
-        normalizeAcrossWorktrees: get().normalizeAcrossWorktrees,
-      })
+      const result = await queryHistory(repoId, allHistoryQuery(repoId, historyWindow.rows.length + LOAD_MORE_ROWS))
       set((s) => ({ historyWindow: mergeHistory(s.historyWindow, result) }))
     } catch (err) {
       console.error('Failed to load more history:', err)
@@ -1879,7 +1832,6 @@ export const useAppStore = create<AppState>((baseSet, get) => {
         set((s) => ({
           refs,
           historyWindow: hist,
-          totalCommitCount: Math.max(s.totalCommitCount, hist.rows.length),
           selectedSha: visibleTargetSha ?? s.selectedSha,
           selectedRefName: null,
           ...(!anchor && visibleTargetSha && { scrollToSha: visibleTargetSha, scrollToKey: s.scrollToKey + 1 }),
@@ -1953,10 +1905,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
       applyOptimisticRewrite(set, snapshot, predicted, undefined, !!anchor)
 
       const result = await task.request((id, progress) => commitAction(id, action, sha, message, progress), () => set(snapshot))
-      const delta = action === 'uncommit' ? -1 : action === 'squash'
-        ? 1 - (getSquashRange(rows, snapshot.refs, sha)?.length ?? 1)
-        : 1
-      await refreshHistoryEdit(task, result.headSha, predicted, delta, anchor)
+      await refreshHistoryEdit(task, result.headSha, predicted, anchor)
     })
   },
 
@@ -1967,7 +1916,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
       const branch = snapshot.refs.find((ref) => ref.kind === 'head' && ref.isCurrent)?.shortName
       applyOptimisticRewrite(set, snapshot, predicted, branch, !!anchor)
       const result = await task.request((id, progress) => mergeRefApi(id, refName, progress), () => set(snapshot))
-      await refreshHistoryEdit(task, result.headSha, predicted, 1, anchor, branch)
+      await refreshHistoryEdit(task, result.headSha, predicted, anchor, branch)
     })
   },
 
@@ -1977,7 +1926,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
       const predicted = predictRebase(snapshot.historyWindow?.rows ?? [], snapshot.refs, refName)
       applyOptimisticRewrite(set, snapshot, predicted, undefined, !!anchor)
       const result = await task.request((id, progress) => rebaseRefApi(id, refName, progress), () => set(snapshot))
-      await refreshHistoryEdit(task, result.headSha, predicted, 0, anchor)
+      await refreshHistoryEdit(task, result.headSha, predicted, anchor)
     })
   },
 
@@ -1996,20 +1945,19 @@ export const useAppStore = create<AppState>((baseSet, get) => {
         if (isSessionError(err)) {
           const res = await openRepo({ path: repoPath })
           repoId = res.repoId
-          set({ repoId, githubUrl: res.githubUrl, totalCommitCount: res.totalCommitCount })
+          set({ repoId, githubUrl: res.githubUrl })
           result = await abortOperationApi(repoId, operation)
         } else {
           throw err
         }
       }
 
-      const [refs, hist] = await fetchRefsAndHistory(repoId, get().normalizeAcrossWorktrees)
+      const [refs, hist] = await fetchRefsAndHistory(repoId)
       const nextSha = result.headSha
       set((s) => ({
         pendingMutation: false,
         refs,
         historyWindow: hist,
-        totalCommitCount: Math.max(s.totalCommitCount, hist.rows.length),
         selectedSha: nextSha,
         selectedRefName: null,
         scrollToSha: nextSha,
@@ -2046,20 +1994,19 @@ export const useAppStore = create<AppState>((baseSet, get) => {
         if (isSessionError(err)) {
           const res = await openRepo({ path: repoPath })
           repoId = res.repoId
-          set({ repoId, githubUrl: res.githubUrl, totalCommitCount: res.totalCommitCount })
+          set({ repoId, githubUrl: res.githubUrl })
           result = await continueOperationApi(repoId, operation)
         } else {
           throw err
         }
       }
 
-      const [refs, hist] = await fetchRefsAndHistory(repoId, get().normalizeAcrossWorktrees)
+      const [refs, hist] = await fetchRefsAndHistory(repoId)
       const nextSha = result.headSha
       set((s) => ({
         pendingMutation: false,
         refs,
         historyWindow: hist,
-        totalCommitCount: Math.max(s.totalCommitCount, hist.rows.length),
         selectedSha: nextSha,
         selectedRefName: null,
         scrollToSha: nextSha,
@@ -2084,16 +2031,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
       try {
         [refs, hist, changes] = await Promise.all([
           getRefs(repoId),
-          queryHistory(repoId, {
-            repoId,
-            scope: { kind: 'all' },
-            anchor: { kind: 'head' },
-            beforeRows: 0,
-            afterRows: INITIAL_ROWS,
-            firstParent: false,
-            topoOrder: true,
-            normalizeAcrossWorktrees: get().normalizeAcrossWorktrees,
-          }),
+          queryHistory(repoId, allHistoryQuery(repoId, INITIAL_ROWS)),
           getWorktreeChanges(repoId),
         ])
       } catch (reloadErr) {
@@ -2105,7 +2043,6 @@ export const useAppStore = create<AppState>((baseSet, get) => {
           ? {
               refs,
               historyWindow: hist,
-              totalCommitCount: Math.max(s.totalCommitCount, hist.rows.length),
             }
           : {}),
         ...(changes
@@ -2160,7 +2097,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
       const reopened = await withTimeout(openRepo({ path: repoPath }), MUTATION_TIMEOUT_MS)
       if (!sameRepo()) return
       repoId = reopened.repoId
-      set({ repoId, githubUrl: reopened.githubUrl, totalCommitCount: reopened.totalCommitCount })
+      set({ repoId, githubUrl: reopened.githubUrl })
     }
 
     let failure: Error | undefined
@@ -2195,7 +2132,7 @@ export const useAppStore = create<AppState>((baseSet, get) => {
       if (!sameRepo()) return
       const normalize = get().normalizeAcrossWorktrees
       const [[refs, hist], changes, worktrees, worktreeGraphStates, stashes] = await withTimeout(Promise.all([
-        fetchRefsAndHistory(repoId, normalize, Math.max(INITIAL_ROWS, rows.length)),
+        fetchRefsAndHistory(repoId, Math.max(INITIAL_ROWS, rows.length)),
         getWorktreeChanges(repoId),
         getWorktrees(repoId),
         normalize ? getWorktreeGraphStates(repoId) : null,
@@ -2227,7 +2164,6 @@ export const useAppStore = create<AppState>((baseSet, get) => {
         worktreeGraphStates,
         ...(stashes && { stashes }),
         historyWindow: hist,
-        totalCommitCount: Math.max(s.totalCommitCount, hist.rows.length),
         worktreeChanges: changes,
         worktreeFileDiffs: {},
         worktreeSelected: conflictedFileCount(changes) > 0

@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test'
+import { describe, test, expect, beforeAll, afterAll, spyOn } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -835,6 +835,77 @@ describe('RepoSession.streamTopologyWithMeta', () => {
       }
     } finally {
       await rm(metaRepoDir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('RepoSession.readHistory', () => {
+  let root: string
+  let repo: string
+
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), 'ingit-read-history-'))
+    repo = join(root, 'repo')
+    await runGit(['init', '--initial-branch=main', repo], root)
+    await runGit(['config', 'user.email', 'test@test.com'], repo)
+    await runGit(['config', 'user.name', 'Test'], repo)
+    // Enough commits to be split between several Git processes.
+    for (let index = 0; index < 60; index += 1) {
+      await Bun.write(join(repo, 'file.txt'), 'line\n'.repeat((index % 7) + 1))
+      await Bun.write(join(repo, `${index}.txt`), `${index}\n`)
+      await runGit(['add', '.'], repo)
+      await runGit(['commit', '-m', `commit ${index}`], repo)
+    }
+    await runGit(['checkout', '-b', 'side', 'HEAD~3'], repo)
+    await runGit(['commit', '--allow-empty', '-m', 'empty'], repo)
+    await runGit(['checkout', 'main'], repo)
+    await runGit(['merge', '--no-ff', '-m', 'merge', 'side'], repo)
+  })
+
+  afterAll(() => rm(root, { recursive: true, force: true }))
+
+  test('matches a single git log --numstat and diffs each commit only once', async () => {
+    const historySession = await RepoSession.open(repo)
+    const spawn = spyOn(Bun, 'spawn')
+    const numstatRuns = () => spawn.mock.calls.filter(([command]) =>
+      Array.isArray(command) && command.includes('--numstat')).length
+    try {
+      const args = ['--date-order', '--all', '--parents']
+      const expected: unknown[] = []
+      await historySession.streamTopologyWithMeta(args, (entry) => expected.push(entry))
+      spawn.mockClear()
+
+      expect(expected).toHaveLength(62)
+      expect(await historySession.readHistory(args)).toEqual(expected as never)
+      expect(numstatRuns()).toBeGreaterThan(0)
+
+      spawn.mockClear()
+      expect(await historySession.readHistory(args)).toEqual(expected as never)
+      expect(numstatRuns()).toBe(0)
+
+      await runGit(['commit', '--allow-empty', '-m', 'one more'], repo)
+      spawn.mockClear()
+      expect(await historySession.readHistory(args)).toHaveLength(63)
+      expect(numstatRuns()).toBe(1)
+    } finally {
+      spawn.mockRestore()
+      historySession.close()
+    }
+  })
+
+  test('recounts a shallow boundary commit once its parents are fetched', async () => {
+    const shallow = join(root, 'shallow')
+    await runGit(['clone', '--depth=1', '--branch=side', `file://${repo}`, shallow], root)
+    const shallowSession = await RepoSession.open(shallow)
+    try {
+      // The boundary looks like a root commit that added every file.
+      expect((await shallowSession.readHistory(['--parents', 'HEAD']))[0]?.additions).toBeGreaterThan(0)
+      await runGit(['fetch', '--unshallow'], shallow)
+      expect((await shallowSession.readHistory(['--parents', 'HEAD']))[0]).toMatchObject({
+        subject: 'empty', additions: 0, locChanged: 0,
+      })
+    } finally {
+      shallowSession.close()
     }
   })
 })

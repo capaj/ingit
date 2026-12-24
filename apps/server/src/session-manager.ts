@@ -36,7 +36,6 @@ export class SessionManager {
           repoId: session.repoId,
           rootPath: session.rootPath,
           currentWorktreePath: session.rootPath,
-          totalCommitCount: session.totalCommitCount,
           githubUrl: session.githubUrl,
           head: session.head,
         }
@@ -54,7 +53,6 @@ export class SessionManager {
           repoId: existing.repoId,
           rootPath: existing.rootPath,
           currentWorktreePath: existing.rootPath,
-          totalCommitCount: existing.totalCommitCount,
           githubUrl: existing.githubUrl,
           head: existing.head,
         }
@@ -68,7 +66,6 @@ export class SessionManager {
       repoId: session.repoId,
       rootPath: session.rootPath,
       currentWorktreePath: session.rootPath,
-      totalCommitCount: session.totalCommitCount,
       githubUrl: session.githubUrl,
       head: session.head,
     }

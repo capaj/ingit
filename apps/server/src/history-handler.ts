@@ -9,21 +9,24 @@ import type {
   RefSummary,
 } from '@ingit/rpc-contract'
 
+/** Resolve HEAD dynamically — session.head may be stale after checkout. */
+async function resolveHeadSha(session: RepoSession): Promise<string> {
+  try {
+    const { stdout } = await runGit(['rev-parse', 'HEAD'], session.rootPath)
+    return stdout.trim()
+  } catch {
+    return session.head.sha
+  }
+}
+
 async function resolveAnchorSha(
   session: RepoSession,
   query: HistoryQuery,
 ): Promise<string | null> {
   const { anchor } = query
   switch (anchor.kind) {
-    case 'head': {
-      // Resolve HEAD dynamically — session.head may be stale after checkout
-      try {
-        const { stdout } = await runGit(['rev-parse', 'HEAD'], session.rootPath)
-        return stdout.trim()
-      } catch {
-        return session.head.sha
-      }
-    }
+    case 'head':
+      return resolveHeadSha(session)
     case 'ref': {
       if (!anchor.value) return session.head.sha
       try {
@@ -182,29 +185,23 @@ export async function handleHistoryQuery(
     'date',
   )
 
-  // Single git rev-list call gets topology + metadata (author, subject) together.
-  // No separate cat-file hydration needed for the graph view.
-  const rawEntries: RevListEntryWithMeta[] = []
-
-  try {
-    await session.streamTopologyWithMeta(
-      revArgs,
-      (entry: RevListEntryWithMeta) => {
-        rawEntries.push(entry)
-      },
-    )
-  } catch (err) {
-    console.error('rev-list streaming error:', err)
-    return {
-      projectionId,
-      rows: [],
-      edges: [],
-      checkpointsKnownUntilRow: 0,
-      hasMoreBefore: false,
-      hasMoreAfter: false,
-      indexingState: 'cold',
-    }
+  const readEntries = async (): Promise<RevListEntryWithMeta[]> => {
+    if (query.scope.kind !== 'path' && !query.firstParent) return session.readHistory(revArgs)
+    const entries: RevListEntryWithMeta[] = []
+    await session.streamTopologyWithMeta(revArgs, (entry) => entries.push(entry))
+    return entries
   }
+
+  const [rawEntries, headSha, refs] = await Promise.all([
+    readEntries().catch((err: unknown) => {
+      console.error('rev-list streaming error:', err)
+      return []
+    }),
+    query.anchor.kind === 'head' && anchorSha ? anchorSha : resolveHeadSha(session),
+    // Refs are needed both to label commits and to detect when the current
+    // branch's upstream is ahead of HEAD (so the fetched commits share its lane).
+    session.getRefs(),
+  ])
 
   if (rawEntries.length === 0) {
     return {
@@ -220,18 +217,6 @@ export async function handleHistoryQuery(
 
   projection.appendEntries(rawEntries)
 
-  // Resolve current HEAD dynamically (session.head may be stale after checkout)
-  let headSha: string | undefined
-  try {
-    const { stdout } = await runGit(['rev-parse', 'HEAD'], session.rootPath)
-    headSha = stdout.trim()
-  } catch {
-    headSha = session.head.sha
-  }
-
-  // Refs are needed both to label commits and to detect when the current
-  // branch's upstream is ahead of HEAD (so the fetched commits share its lane).
-  const refs = await session.getRefs()
   // `git worktree list` always reports the main worktree first. Use that
   // stable checkout as the normalized center line so opening a linked or
   // detached worktree cannot mirror or reshuffle the graph.

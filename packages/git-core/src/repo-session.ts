@@ -32,7 +32,7 @@ import { readWorktreeChanges } from './parsers/worktree-changes-parser.js'
 import { parseCommitDiff, parseStashDiff } from './parsers/diff-tree-parser.js'
 import { parseWorktreeList } from './parsers/worktree-list-parser.js'
 import { estimateWorktreeCleanup, getWorktreeCleanupCandidates, inspectWorktreeForCleanup } from './worktree-cleanup.js'
-import { streamRevList, streamRevListWithMeta } from './parsers/rev-list-parser.js'
+import { streamCommitLineStats, streamRevList, streamRevListWithMeta } from './parsers/rev-list-parser.js'
 import type { RevListEntry, RevListEntryWithMeta } from './parsers/rev-list-parser.js'
 import { ZiggitRepo } from './ziggit-ffi.js'
 import {
@@ -76,13 +76,13 @@ export class RepoSession {
   readonly rootPath: string
   readonly gitDir: string
   readonly head: HeadState
-  readonly totalCommitCount: number
   readonly githubUrl: string | null
   readonly scheduler: GitCommandScheduler
   readonly catFile: CatFileProcess
   private readonly hydrator: CommitHydrator
   private readonly ziggit: ZiggitRepo | null
   private readonly forcePushEligibleBranches = new Map<string, string>()
+  private readonly lineStats = new Map<string, { additions: number; deletions: number }>()
   private inProgressRebaseBranch: string | null = null
   private checkoutInProgress = false
   private closed = false
@@ -92,7 +92,6 @@ export class RepoSession {
     rootPath: string,
     gitDir: string,
     head: HeadState,
-    totalCommitCount: number,
     githubUrl: string | null,
     scheduler: GitCommandScheduler,
     catFile: CatFileProcess,
@@ -102,7 +101,6 @@ export class RepoSession {
     this.rootPath = rootPath
     this.gitDir = gitDir
     this.head = head
-    this.totalCommitCount = totalCommitCount
     this.githubUrl = githubUrl
     this.scheduler = scheduler
     this.catFile = catFile
@@ -162,15 +160,6 @@ export class RepoSession {
       ...(headRefName ? { refName: headRefName } : {}),
     }
 
-    // Get total commit count (no ziggit equivalent for rev-list --count)
-    let totalCommitCount = 0
-    try {
-      const { stdout: countOut } = await runGit(['rev-list', '--count', '--exclude=refs/stash', '--all'], rootPath)
-      totalCommitCount = parseInt(countOut.trim(), 10) || 0
-    } catch {
-      // fallback — not critical
-    }
-
     // Resolve GitHub URL from origin remote.
     // Try ziggit FFI first; fall back to `git remote get-url` if the FFI errors
     // (the FFI has been observed to return code -1 on some repos).
@@ -206,7 +195,7 @@ export class RepoSession {
     const scheduler = new GitCommandScheduler(rootPath)
     const catFile = new CatFileProcess(rootPath)
 
-    return new RepoSession(repoId, rootPath, gitDir, head, totalCommitCount, githubUrl, scheduler, catFile, ziggit)
+    return new RepoSession(repoId, rootPath, gitDir, head, githubUrl, scheduler, catFile, ziggit)
   }
 
   private async isAncestor(ancestorSha: string, descendantSha: string): Promise<boolean> {
@@ -1738,6 +1727,42 @@ export class RepoSession {
     signal?: AbortSignal,
   ): Promise<number> {
     return streamRevListWithMeta(args, this.rootPath, onCommit, signal)
+  }
+
+  /**
+   * Read history with changed-line counts, diffing only commits not seen before.
+   * A commit's diff against its parents never changes, so counts are kept for
+   * the whole session. Not for path-limited or first-parent history, where the
+   * counts depend on the query as well as the commit.
+   */
+  async readHistory(args: string[], signal?: AbortSignal): Promise<RevListEntryWithMeta[]> {
+    const entries: RevListEntryWithMeta[] = []
+    await streamRevListWithMeta(args, this.rootPath, (entry) => entries.push(entry), signal, { lineStats: false })
+
+    // Deepening a shallow clone gives its boundary commits their parents back,
+    // which changes their diff but not their SHA.
+    const key = (entry: RevListEntry) => `${entry.sha}:${entry.parentShas.length}`
+    const missing = entries.filter((entry) => !this.lineStats.has(key(entry))).map((entry) => entry.sha)
+    if (missing.length > 0) {
+      try {
+        await streamCommitLineStats(missing, this.rootPath, (entry) => {
+          this.lineStats.set(key(entry), { additions: entry.additions, deletions: entry.deletions })
+        }, signal)
+      } catch (err) {
+        if (signal?.aborted) throw err
+        // The graph is still useful without its size gauges; the next read retries.
+        console.error('Could not count changed lines:', err)
+      }
+    }
+
+    for (const entry of entries) {
+      const stats = this.lineStats.get(key(entry))
+      if (!stats) continue
+      entry.additions = stats.additions
+      entry.deletions = stats.deletions
+      entry.locChanged = stats.additions + stats.deletions
+    }
+    return entries
   }
 
   close(): void {

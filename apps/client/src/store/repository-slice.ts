@@ -7,7 +7,6 @@ export interface RepositorySlice {
   repoId: string | null
   repoPath: string | null
   currentWorktreePath: string | null
-  totalCommitCount: number
   recentRepos: string[]
   discoveredFolder: string | null
   discoveredRepos: string[]
@@ -48,7 +47,6 @@ export function createRepositorySliceState(): RepositorySliceState {
     repoId: null,
     repoPath: null,
     currentWorktreePath: null,
-    totalCommitCount: 0,
     recentRepos: [],
     discoveredFolder: null,
     discoveredRepos: [],

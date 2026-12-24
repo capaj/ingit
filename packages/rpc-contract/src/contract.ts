@@ -328,7 +328,6 @@ export const contract = {
       repoId: RepoId,
       rootPath: z.string(),
       currentWorktreePath: z.string(),
-      totalCommitCount: z.number(),
       githubUrl: z.string().nullable(),
       head: HeadInfo,
     })),

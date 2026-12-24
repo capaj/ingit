@@ -87,7 +87,7 @@ test('late checkout events cannot overwrite a different repository', async () =>
 test('a lost result reopens the repository without replaying the checkout', async () => {
   const reopen = spyOn(api, 'openRepo').mockResolvedValue({
     repoId: 'reopened', rootPath: '/test', currentWorktreePath: '/test',
-    githubUrl: null, totalCommitCount: 1, head: { kind: 'detached', sha: 'abc' },
+    githubUrl: null, head: { kind: 'detached', sha: 'abc' },
   })
   spies.push(reopen)
   const run = useAppStore.getState().checkoutSha('abc', { anchor })

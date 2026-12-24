@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os'
 import { createAbortError, readStreamLines, readStreamText, requireReadableStream } from '../bun-process.js'
 
 export interface RevListEntry {
@@ -50,14 +51,42 @@ export function streamRevList(
  *   <authorName>\0<authorEmail>\0<authorUnix>\0<committerUnix>\0<subject>
  *   <added>\t<deleted>\t<path>
  *   ...
+ *
+ * Counting changed lines means diffing every commit, which dominates the cost.
+ * Pass `lineStats: false` to leave the counts at zero.
  */
 export function streamRevListWithMeta(
   args: string[],
   cwd: string,
   onCommit: (entry: RevListEntryWithMeta) => void,
   signal?: AbortSignal,
+  options: { lineStats?: boolean } = {},
 ): Promise<number> {
-  return streamRevListWithMetaInternal(args, cwd, onCommit, signal)
+  return streamRevListWithMetaInternal(
+    options.lineStats === false ? args : ['--numstat', ...args], cwd, onCommit, signal,
+  )
+}
+
+const LINE_STATS_BATCH_SIZE = 25
+// Leave cores free: this runs while the rest of the repository is loading.
+const LINE_STATS_MAX_PROCESSES = Math.max(1, Math.min(4, availableParallelism() - 1))
+
+/** Count changed lines for individual commits, sharing the diffs between a few Git processes. */
+export async function streamCommitLineStats(
+  shas: string[],
+  cwd: string,
+  onCommit: (entry: RevListEntryWithMeta) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const processes = Math.min(LINE_STATS_MAX_PROCESSES, Math.ceil(shas.length / LINE_STATS_BATCH_SIZE))
+  // Deal commits out in turn, because large ones tend to sit next to each other.
+  await Promise.all(Array.from({ length: processes }, (_, index) => streamRevListWithMetaInternal(
+    ['--numstat', '--no-walk=unsorted', '--stdin'],
+    cwd,
+    onCommit,
+    signal,
+    shas.filter((_sha, position) => position % processes === index).join('\n') + '\n',
+  )))
 }
 
 async function streamRevListInternal(
@@ -94,15 +123,17 @@ async function streamRevListWithMetaInternal(
   cwd: string,
   onCommit: (entry: RevListEntryWithMeta) => void,
   signal?: AbortSignal,
+  stdin?: string,
 ): Promise<number> {
   if (signal?.aborted) {
     throw createAbortError()
   }
 
   const proc = spawnHistoryLogProcess(
-    ['log', '--numstat', '--format=commit %H %P%n%aN%x00%aE%x00%at%x00%ct%x00%s', ...args],
+    ['log', '--format=commit %H %P%n%aN%x00%aE%x00%at%x00%ct%x00%s', ...args],
     cwd,
     signal,
+    stdin,
   )
   const stdout = requireReadableStream(proc.stdout, 'git rev-list stdout')
   const stderrPromise = readStreamText(proc.stderr)
@@ -192,10 +223,15 @@ function spawnRevListProcess(args: string[], cwd: string, signal?: AbortSignal):
   })
 }
 
-function spawnHistoryLogProcess(args: string[], cwd: string, signal?: AbortSignal): Bun.Subprocess {
+function spawnHistoryLogProcess(
+  args: string[],
+  cwd: string,
+  signal?: AbortSignal,
+  stdin?: string,
+): Bun.Subprocess {
   return Bun.spawn(['git', ...args], {
     cwd,
-    stdin: null,
+    stdin: stdin === undefined ? null : new Blob([stdin]),
     stdout: 'pipe',
     stderr: 'pipe',
     signal,
